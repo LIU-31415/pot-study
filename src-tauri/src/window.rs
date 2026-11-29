@@ -61,6 +61,9 @@ fn get_current_monitor(x: i32, y: i32) -> Monitor {
 fn build_window(label: &str, title: &str) -> (Window, bool) {
     use mouse_position::mouse_position::{Mouse, Position};
 
+    // 埋点：从进入这个函数到 webview 创建完成（含显示器枚举、WebView2 初始化）
+    let started = std::time::Instant::now();
+
     let mouse_position = match Mouse::get_mouse_position() {
         Mouse::Position { x, y } => Position { x, y },
         Mouse::Error => {
@@ -115,6 +118,11 @@ fn build_window(label: &str, title: &str) -> (Window, bool) {
                 builder = builder.transparent(true).decorations(false);
             }
             let window = builder.build().unwrap();
+            info!(
+                "[perf] window '{}' webview created in {}ms",
+                label,
+                started.elapsed().as_millis()
+            );
 
             if label != "screenshot" {
                 #[cfg(not(target_os = "linux"))]
@@ -127,7 +135,15 @@ fn build_window(label: &str, title: &str) -> (Window, bool) {
 }
 
 pub fn config_window() {
-    let (window, _exists) = build_window("config", "Config");
+    // 埋点：把「点了设置」到「窗口对象就绪」的耗时写进日志，
+    // 用来区分慢在窗口创建还是慢在前端渲染
+    let started = std::time::Instant::now();
+    let (window, exists) = build_window("config", "Config");
+    info!(
+        "[perf] config window {} in {}ms",
+        if exists { "reused" } else { "created" },
+        started.elapsed().as_millis()
+    );
     window
         .set_min_size(Some(tauri::LogicalSize::new(800, 400)))
         .unwrap();

@@ -21,7 +21,7 @@ use cmd::*;
 use config::*;
 use hotkey::*;
 use lang_detect::*;
-use log::info;
+use log::{info, warn};
 use once_cell::sync::OnceCell;
 use screenshot::screenshot;
 use server::*;
@@ -44,11 +44,102 @@ pub struct StringWrapper(pub Mutex<String>);
 // 当前翻译模式：quick | study
 pub struct TranslateModeWrapper(pub Mutex<String>);
 
-/// 单实例保护：绑定一个固定本地端口，绑不上说明已有实例在跑。
+/// 单实例保护：在固定端口号段内绑一个本地端口当锁。
 /// 用端口而不是命名互斥量，是为了不依赖平台专有 API，Windows / macOS / Linux 走同一套逻辑。
-/// 端口选在高端不常见号段，被其他程序占用的概率极低。
-fn acquire_single_instance() -> Option<std::net::TcpListener> {
-    std::net::TcpListener::bind(("127.0.0.1", 52134)).ok()
+///
+/// 早期的实现是「绑不上就等于已有实例」，但端口是公共资源：只要别的程序占了 52134，
+/// 本应用就永远起不来，还会误报「已经在运行」。现在绑不上会先握手确认对端身份，
+/// 确认不是自己人时换下一个端口，把「端口被外人占用」和「自己人已在跑」分开。
+const INSTANCE_PORT: u16 = if cfg!(debug_assertions) {
+    // 调试构建用独立端口，便于与已安装的版本同时运行
+    52135
+} else {
+    52134
+};
+/// 主端口被占时依次尝试的端口个数
+const INSTANCE_PORT_TRIES: u16 = 10;
+const INSTANCE_PING: &[u8] = b"POT_STUDY_PING";
+const INSTANCE_PONG: &[u8] = b"POT_STUDY_PONG";
+const INSTANCE_TIMEOUT_MS: u64 = 200;
+
+enum InstanceLock {
+    /// 拿到锁，附带用于响应握手探测的监听器
+    Acquired(std::net::TcpListener),
+    /// 握手确认：本应用的另一实例正在运行
+    AlreadyRunning,
+    /// 号段内所有端口都被外部程序占用。为了不挡住用户，照常启动（放弃单实例保证）
+    NoLock,
+}
+
+/// 被外部程序占用、因而跳过的实例端口。
+/// 单实例检查发生在日志插件初始化之前，那时候打的 warn 会丢，所以先存下来，在 setup 里补打。
+static SKIPPED_INSTANCE_PORTS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+
+/// 探测某个端口上跑的是不是本应用的另一个实例。
+/// 只有对端按约定回 PONG 才算数；连不上、超时、回别的内容，一律视为端口被外部程序占用。
+fn is_own_instance(port: u16) -> bool {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let timeout = Duration::from_millis(INSTANCE_TIMEOUT_MS);
+    let mut stream = match TcpStream::connect_timeout(&addr, timeout) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    if stream.write_all(INSTANCE_PING).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 32];
+    match stream.read(&mut buf) {
+        Ok(n) => &buf[..n] == INSTANCE_PONG,
+        Err(_) => false,
+    }
+}
+
+/// 后台线程：响应后来实例的握手探测。
+/// 监听器移进来后不会 drop，端口在整个进程生命周期内保持占用。
+fn spawn_instance_responder(listener: std::net::TcpListener) {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = match stream {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+            let mut buf = [0u8; 32];
+            if let Ok(n) = stream.read(&mut buf) {
+                if &buf[..n] == INSTANCE_PING {
+                    let _ = stream.write_all(INSTANCE_PONG);
+                }
+            }
+        }
+    });
+}
+
+fn acquire_single_instance() -> InstanceLock {
+    for offset in 0..INSTANCE_PORT_TRIES {
+        let port = INSTANCE_PORT + offset;
+        match std::net::TcpListener::bind(("127.0.0.1", port)) {
+            Ok(listener) => return InstanceLock::Acquired(listener),
+            Err(_) => {
+                // 绑不上有两种可能：自己人已经在跑，或者端口被别的程序占了。敲一下门就知道了。
+                if is_own_instance(port) {
+                    return InstanceLock::AlreadyRunning;
+                }
+                if let Ok(mut skipped) = SKIPPED_INSTANCE_PORTS.lock() {
+                    skipped.push(port);
+                }
+            }
+        }
+    }
+    InstanceLock::NoLock
 }
 
 #[cfg(target_os = "windows")]
@@ -68,17 +159,25 @@ fn show_already_running() {
 }
 
 fn main() {
-    // 单实例：拿不到端口说明已有实例，提示后直接退出，
+    // 单实例：确认已有实例才提示退出，
     // 避免多个进程争抢全局热键、本地服务端口和配置文件。
-    let instance_lock = match acquire_single_instance() {
-        Some(lock) => lock,
-        None => {
+    match acquire_single_instance() {
+        InstanceLock::Acquired(listener) => {
+            // 锁要活到进程结束：监听器移进常驻线程，端口不会被释放
+            spawn_instance_responder(listener);
+        }
+        InstanceLock::AlreadyRunning => {
             show_already_running();
             return;
         }
-    };
-    // 锁要活到进程结束：不能 drop，否则端口立刻释放，第二个实例就能起来
-    std::mem::forget(instance_lock);
+        InstanceLock::NoLock => {
+            warn!(
+                "No free instance port ({}-{}), continue without single-instance lock",
+                INSTANCE_PORT,
+                INSTANCE_PORT + INSTANCE_PORT_TRIES - 1
+            );
+        }
+    }
 
     tauri::Builder::default()
         // [dev] 插件版在 Windows 26100 上启动即 panic（0xC0000409），
@@ -110,6 +209,15 @@ fn main() {
         }))
         .setup(|app| {
             info!("============== Start App ==============");
+            // 单实例检查早于日志初始化，端口占用情况在这里补记
+            if let Ok(skipped) = SKIPPED_INSTANCE_PORTS.lock() {
+                if !skipped.is_empty() {
+                    info!(
+                        "[instance] ports occupied by other programs, skipped: {:?}",
+                        *skipped
+                    );
+                }
+            }
             #[cfg(target_os = "macos")]
             {
                 app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -142,7 +250,10 @@ fn main() {
                 }
             }
             // Check First Run
-            if is_first_run() {
+            // 调试开关：带 --open-config 启动时直接弹设置窗口，
+            // 不用点托盘就能测窗口加载耗时。正常启动不受影响。
+            let open_config_on_start = std::env::args().any(|arg| arg == "--open-config");
+            if open_config_on_start || is_first_run() {
                 // Open Config Window
                 info!("First Run, opening config window");
                 config_window();

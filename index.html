@@ -15,9 +15,67 @@
             var Module;
         </script>
         <title>Pot</title>
+        <style>
+            /* 启动画面：纯 HTML/CSS，不依赖 JS。
+               窗口 show 出来时前端还没渲染，没有这层就是白屏或透明。
+               淡出由 main.jsx 在首帧后触发，15 秒兜底。 */
+            html,
+            body {
+                margin: 0;
+                height: 100%;
+                background: transparent;
+            }
+            #boot {
+                position: fixed;
+                inset: 0;
+                z-index: 9999;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                background: #ffffff;
+                transition: opacity 160ms ease-out;
+            }
+            #boot.boot-hide {
+                opacity: 0;
+                pointer-events: none;
+            }
+            #boot img {
+                width: 64px;
+                height: 64px;
+                opacity: 0.9;
+                animation: boot-breathe 1.4s ease-in-out infinite;
+            }
+            @keyframes boot-breathe {
+                0%,
+                100% {
+                    opacity: 0.55;
+                }
+                50% {
+                    opacity: 0.95;
+                }
+            }
+            @media (prefers-color-scheme: dark) {
+                #boot {
+                    background: #202020;
+                }
+            }
+            @media (prefers-reduced-motion: reduce) {
+                #boot img {
+                    animation: none;
+                    opacity: 0.9;
+                }
+            }
+        </style>
     </head>
 
     <body>
+        <div id="boot">
+            <img
+                src="icon.png"
+                alt=""
+                draggable="false"
+            />
+        </div>
         <div id="root"></div>
         <script
             type="module"
