@@ -279,13 +279,11 @@ fn main() {
             // 它就会把刚设好的系统代理覆盖掉，用户开了「跟随系统」却走了旧地址。
             // Check Update
             check_update(app.handle());
-            if let Some(engine) = get("translate_detect_engine") {
-                if engine.as_str().unwrap() == "local" {
-                    init_lang_detect();
-                }
+            if get_str("translate_detect_engine").as_deref() == Some("local") {
+                init_lang_detect();
             }
-            let clipboard_monitor = match get("clipboard_monitor") {
-                Some(v) => v.as_bool().unwrap(),
+            let clipboard_monitor = match get_bool("clipboard_monitor") {
+                Some(v) => v,
                 None => {
                     set("clipboard_monitor", false);
                     false

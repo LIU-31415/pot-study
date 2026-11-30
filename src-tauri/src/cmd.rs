@@ -1,4 +1,4 @@
-use crate::config::get;
+use crate::config::{get_i64, get_str};
 use crate::config::StoreWrapper;
 use crate::error::Error;
 use crate::window::config_window;
@@ -132,16 +132,16 @@ pub fn copy_img(app_handle: tauri::AppHandle, width: usize, height: usize) -> Re
 
 #[tauri::command]
 pub fn set_proxy() -> Result<bool, ()> {
-    let host = match get("proxy_host") {
-        Some(v) => v.as_str().unwrap().to_string(),
+    let host = match get_str("proxy_host") {
+        Some(v) => v,
         None => return Err(()),
     };
-    let port = match get("proxy_port") {
-        Some(v) => v.as_i64().unwrap(),
+    let port = match get_i64("proxy_port") {
+        Some(v) => v,
         None => return Err(()),
     };
-    let no_proxy = match get("no_proxy") {
-        Some(v) => v.as_str().unwrap().to_string(),
+    let no_proxy = match get_str("no_proxy") {
+        Some(v) => v,
         None => return Err(()),
     };
     let proxy = format!("http://{}:{}", host, port);

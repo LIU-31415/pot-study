@@ -1,6 +1,8 @@
 use std::fs;
 
 use crate::config::get;
+use crate::config::get_i64;
+use crate::config::get_str;
 use crate::config::set;
 use crate::StringWrapper;
 use crate::APP;
@@ -226,8 +228,8 @@ fn translate_window() -> Window {
         ))
         .unwrap();
 
-    let position_type = match get("translate_window_position") {
-        Some(v) => v.as_str().unwrap().to_string(),
+    let position_type = match get_str("translate_window_position") {
+        Some(v) => v,
         None => "mouse".to_string(),
     };
 
@@ -266,12 +268,12 @@ fn translate_window() -> Window {
                 .unwrap();
         }
         _ => {
-            let position_x = match get("translate_window_position_x") {
-                Some(v) => v.as_i64().unwrap(),
+            let position_x = match get_i64("translate_window_position_x") {
+                Some(v) => v,
                 None => 0,
             };
-            let position_y = match get("translate_window_position_y") {
-                Some(v) => v.as_i64().unwrap(),
+            let position_y = match get_i64("translate_window_position_y") {
+                Some(v) => v,
                 None => 0,
             };
             window
@@ -341,8 +343,8 @@ pub fn input_translate() {
         .unwrap()
         .replace_range(.., "[INPUT_TRANSLATE]");
     let window = translate_window();
-    let position_type = match get("translate_window_position") {
-        Some(v) => v.as_str().unwrap().to_string(),
+    let position_type = match get_str("translate_window_position") {
+        Some(v) => v,
         None => "mouse".to_string(),
     };
     if position_type == "mouse" {
@@ -396,15 +398,15 @@ pub fn recognize_window() {
         window.emit("new_image", "").unwrap();
         return;
     }
-    let width = match get("recognize_window_width") {
-        Some(v) => v.as_i64().unwrap(),
+    let width = match get_i64("recognize_window_width") {
+        Some(v) => v,
         None => {
             set("recognize_window_width", 800);
             800
         }
     };
-    let height = match get("recognize_window_height") {
-        Some(v) => v.as_i64().unwrap(),
+    let height = match get_i64("recognize_window_height") {
+        Some(v) => v,
         None => {
             set("recognize_window_height", 400);
             400

@@ -231,12 +231,34 @@ pub fn get_plugin_list(plugin_type: &str) -> Option<Vec<String>> {
     // dirs in plugin_dir
     let mut plugin_list = vec![];
     if plugin_dir.exists() {
-        let read_dir = std::fs::read_dir(plugin_dir).ok()?;
+        let read_dir = match std::fs::read_dir(plugin_dir) {
+            Ok(v) => v,
+            // 整个目录读不了才放弃；单个条目坏掉不能拖垮列表
+            Err(e) => {
+                warn!("read plugin dir failed: {:?}", e);
+                return None;
+            }
+        };
         for entry in read_dir {
-            let entry = entry.ok()?;
+            // 一个条目出错（权限、已删除、非 UTF-8 文件名）就跳过它。
+            // 这里原来用 `?`，任意一项失败整个函数返回 None，
+            // 调用方拿到空列表后会把用户配置里的插件服务全删掉。
+            let entry = match entry {
+                Ok(v) => v,
+                Err(e) => {
+                    warn!("skip unreadable plugin entry: {:?}", e);
+                    continue;
+                }
+            };
 
             if entry.path().is_dir() {
-                let name = entry.file_name().to_str()?.to_string();
+                let name = match entry.file_name().to_str() {
+                    Some(v) => v.to_string(),
+                    None => {
+                        warn!("skip plugin dir with non-utf8 name: {:?}", entry.path());
+                        continue;
+                    }
+                };
                 if name.starts_with("plugin") {
                     plugin_list.push(name);
                 } else {
@@ -258,11 +280,31 @@ pub fn get(key: &str) -> Option<Value> {
     }
 }
 
+// 下面三个是带类型的读取：值缺失和类型不符都返回 None。
+// 之前各处写成 `v.as_bool().unwrap()`，配置里存的类型不对就直接 panic：
+// 旧版本写进去的值、手工改过的配置都可能不是预期类型，
+// 而这几处在启动路径上，一个 unwrap 就能让应用直接退出、没有任何界面提示。
+pub fn get_bool(key: &str) -> Option<bool> {
+    get(key).and_then(|v| v.as_bool())
+}
+
+pub fn get_i64(key: &str) -> Option<i64> {
+    get(key).and_then(|v| v.as_i64())
+}
+
+pub fn get_str(key: &str) -> Option<String> {
+    get(key).and_then(|v| v.as_str().map(|s| s.to_string()))
+}
+
 pub fn set<T: serde::ser::Serialize>(key: &str, value: T) {
     let state = APP.get().unwrap().state::<StoreWrapper>();
     let mut store = state.0.lock().unwrap();
-    store.insert(key.to_string(), json!(value)).unwrap();
-    store.save().unwrap();
+    let _ = store.insert(key.to_string(), json!(value));
+    // 写盘失败（磁盘满、杀软锁文件、权限）不该让进程退出：
+    // 内存里的值已经更新，本次会话能继续用，只是没落盘
+    if let Err(e) = store.save() {
+        warn!("save config failed for key {}: {:?}", key, e);
+    }
 }
 
 pub fn is_first_run() -> bool {

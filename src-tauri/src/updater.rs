@@ -1,10 +1,10 @@
-use crate::config::{get, set};
+use crate::config::{get_bool, set};
 use crate::window::updater_window;
 use log::{info, warn};
 
 pub fn check_update(app_handle: tauri::AppHandle) {
-    let enable = match get("check_update") {
-        Some(v) => v.as_bool().unwrap(),
+    let enable = match get_bool("check_update") {
+        Some(v) => v,
         None => {
             set("check_update", true);
             true

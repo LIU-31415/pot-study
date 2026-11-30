@@ -1,5 +1,5 @@
 use crate::clipboard::*;
-use crate::config::{get, set};
+use crate::config::{get_bool, get_str, set};
 use crate::window::config_window;
 use crate::window::input_translate;
 use crate::window::ocr_recognize;
@@ -19,8 +19,8 @@ pub fn update_tray(app_handle: tauri::AppHandle, mut language: String, mut copy_
     let tray_handle = app_handle.tray_handle();
 
     if language.is_empty() {
-        language = match get("app_language") {
-            Some(v) => v.as_str().unwrap().to_string(),
+        language = match get_str("app_language") {
+            Some(v) => v,
             None => {
                 set("app_language", "en");
                 "en".to_string()
@@ -28,8 +28,8 @@ pub fn update_tray(app_handle: tauri::AppHandle, mut language: String, mut copy_
         };
     }
     if copy_mode.is_empty() {
-        copy_mode = match get("translate_auto_copy") {
-            Some(v) => v.as_str().unwrap().to_string(),
+        copy_mode = match get_str("translate_auto_copy") {
+            Some(v) => v,
             None => {
                 set("translate_auto_copy", "disable");
                 "disable".to_string()
@@ -62,8 +62,8 @@ pub fn update_tray(app_handle: tauri::AppHandle, mut language: String, mut copy_
         .set_tooltip(&format!("pot {}", app_handle.package_info().version))
         .unwrap();
 
-    let enable_clipboard_monitor = match get("clipboard_monitor") {
-        Some(v) => v.as_bool().unwrap(),
+    let enable_clipboard_monitor = match get_bool("clipboard_monitor") {
+        Some(v) => v,
         None => {
             set("clipboard_monitor", false);
             false
@@ -122,8 +122,8 @@ pub fn tray_event_handler<'a>(app: &'a AppHandle, event: SystemTrayEvent) {
 
 #[cfg(target_os = "windows")]
 fn on_tray_click() {
-    let event = match get("tray_click_event") {
-        Some(v) => v.as_str().unwrap().to_string(),
+    let event = match get_str("tray_click_event") {
+        Some(v) => v,
         None => {
             set("tray_click_event", "config");
             "config".to_string()
@@ -142,8 +142,8 @@ fn on_input_translate_click() {
     input_translate();
 }
 fn on_clipboard_monitor_click(app: &AppHandle) {
-    let enable_clipboard_monitor = match get("clipboard_monitor") {
-        Some(v) => v.as_bool().unwrap(),
+    let enable_clipboard_monitor = match get_bool("clipboard_monitor") {
+        Some(v) => v,
         None => {
             set("clipboard_monitor", false);
             false
