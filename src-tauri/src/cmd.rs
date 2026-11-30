@@ -174,31 +174,44 @@ pub fn unset_proxy() -> Result<bool, ()> {
 }
 
 /// 读 Windows 系统代理设置（分流软件开关控制的就是它）。
-/// 一次查询拿整个键，不分开查 ProxyEnable / ProxyServer：
-/// 每次启动 reg.exe 要几十到几百毫秒，两次叠加就是能感觉到的卡顿。
+/// 直接读注册表，不起 reg.exe：启动路径上每 spawn 一次进程要几十到几百毫秒，
+/// 而且 GUI 进程拉控制台子进程还会闪一下黑框。
 #[cfg(target_os = "windows")]
 fn read_system_proxy() -> Option<String> {
-    use std::process::Command;
-    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+    use windows::core::w;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+    };
 
-    let out = Command::new("reg").args(["query", key]).output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-
-    let mut enabled = false;
-    let mut server = String::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix("ProxyEnable") {
-            // 形如 "ProxyEnable    REG_DWORD    0x1"，按字段精确比对，
-            // 不用 contains：0x10 这类值会被误判成开启
-            enabled = rest.split_whitespace().any(|t| t.eq_ignore_ascii_case("0x1"));
-        } else if let Some(rest) = line.strip_prefix("ProxyServer") {
-            if let Some(pos) = rest.find("REG_SZ") {
-                server = rest[pos + 6..].trim().to_string();
-            }
-        }
+    let mut hkey = HKEY::default();
+    // SAFETY: 只读打开 HKCU 下的固定子键，hkey 在下面配对关闭。
+    let opened = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+    };
+    if opened != ERROR_SUCCESS {
+        return None;
     }
-    if !enabled || server.is_empty() {
+
+    // 两个值必须在关闭句柄前读完
+    let enabled = read_reg_u32(hkey, w!("ProxyEnable")).unwrap_or(0) != 0;
+    let server = read_reg_string(hkey, w!("ProxyServer"));
+    // SAFETY: hkey 来自上面成功的 RegOpenKeyExW，只关闭一次。
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+
+    if !enabled {
+        return None;
+    }
+    let server = server?;
+    if server.is_empty() {
         return None;
     }
     // 可能是 "127.0.0.1:10808" 或 "http=...;https=..."，取第一个
@@ -209,6 +222,71 @@ fn read_system_proxy() -> Option<String> {
     } else {
         None
     }
+}
+
+/// 读一个 REG_DWORD。值不存在或类型不对都返回 None，由调用方决定默认值。
+#[cfg(target_os = "windows")]
+fn read_reg_u32(hkey: windows::Win32::System::Registry::HKEY, name: windows::core::PCWSTR) -> Option<u32> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegQueryValueExW, REG_DWORD, REG_VALUE_TYPE};
+
+    let mut ty = REG_VALUE_TYPE::default();
+    let mut data: u32 = 0;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: data/size 指向本栈帧内的 u32，size 与其字节数一致。
+    let status = unsafe {
+        RegQueryValueExW(
+            hkey,
+            name,
+            None,
+            Some(&mut ty),
+            Some(&mut data as *mut u32 as *mut u8),
+            Some(&mut size),
+        )
+    };
+    if status != ERROR_SUCCESS || ty != REG_DWORD {
+        return None;
+    }
+    Some(data)
+}
+
+/// 读一个 REG_SZ。返回去掉结尾 NUL 的字符串。
+#[cfg(target_os = "windows")]
+fn read_reg_string(hkey: windows::Win32::System::Registry::HKEY, name: windows::core::PCWSTR) -> Option<String> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegQueryValueExW, REG_SZ, REG_VALUE_TYPE};
+
+    let mut ty = REG_VALUE_TYPE::default();
+    let mut size: u32 = 0;
+    // SAFETY: 先只查类型和字节数，lpData 传空不写入。
+    let status = unsafe { RegQueryValueExW(hkey, name, None, Some(&mut ty), None, Some(&mut size)) };
+    if status != ERROR_SUCCESS || ty != REG_SZ || size < 2 {
+        return None;
+    }
+
+    // 多留一个 u16，防止读的过程中值变长导致缓冲区差一个字节
+    let mut buf: Vec<u16> = vec![0; (size as usize) / 2 + 1];
+    let mut read = size;
+    // SAFETY: buf 的字节容量 >= size + 2，read 传入实际缓冲区字节数。
+    let status = unsafe {
+        RegQueryValueExW(
+            hkey,
+            name,
+            None,
+            Some(&mut ty),
+            Some(buf.as_mut_ptr() as *mut u8),
+            Some(&mut read),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+
+    buf.truncate((read as usize) / 2);
+    while buf.last() == Some(&0) {
+        buf.pop();
+    }
+    String::from_utf16(&buf).ok()
 }
 
 /// 跟随系统代理：系统开了就用它，关了就不走代理。
@@ -413,4 +491,91 @@ pub fn open_devtools(window: tauri::Window) {
 pub fn save_text_file(path: String, content: String) -> Result<(), Error> {
     std::fs::write(&path, content.as_bytes())?;
     Ok(())
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod proxy_tests {
+    use super::*;
+
+    fn open_internet_settings() -> windows::Win32::System::Registry::HKEY {
+        use windows::core::w;
+        use windows::Win32::Foundation::ERROR_SUCCESS;
+        use windows::Win32::System::Registry::{
+            RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+        };
+
+        let mut hkey = HKEY::default();
+        let status = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"),
+                0,
+                KEY_READ,
+                &mut hkey,
+            )
+        };
+        assert_eq!(status, ERROR_SUCCESS, "打不开 Internet Settings 键");
+        hkey
+    }
+
+    #[test]
+    fn reads_proxy_enable_as_dword() {
+        use windows::core::w;
+        use windows::Win32::System::Registry::RegCloseKey;
+
+        let hkey = open_internet_settings();
+        let value = read_reg_u32(hkey, w!("ProxyEnable"));
+        unsafe {
+            let _ = RegCloseKey(hkey);
+        }
+        // 值一定存在；具体是 0 还是 1 取决于当前机器状态
+        assert!(value.is_some(), "ProxyEnable 应能读成 u32");
+    }
+
+    #[test]
+    fn reads_proxy_server_as_clean_string() {
+        use windows::core::w;
+        use windows::Win32::System::Registry::RegCloseKey;
+
+        let hkey = open_internet_settings();
+        let value = read_reg_string(hkey, w!("ProxyServer"));
+        unsafe {
+            let _ = RegCloseKey(hkey);
+        }
+        let server = value.expect("ProxyServer 应能读成字符串");
+        assert!(!server.is_empty(), "ProxyServer 不应为空");
+        assert!(!server.contains('\0'), "结尾 NUL 应被去掉: {server:?}");
+    }
+
+    #[test]
+    fn missing_value_returns_none() {
+        use windows::core::w;
+        use windows::Win32::System::Registry::RegCloseKey;
+
+        let hkey = open_internet_settings();
+        let value = read_reg_string(hkey, w!("Pot Study No Such Value"));
+        unsafe {
+            let _ = RegCloseKey(hkey);
+        }
+        assert!(value.is_none(), "不存在的值应返回 None");
+    }
+
+    #[test]
+    fn system_proxy_follows_enable_flag() {
+        use windows::core::w;
+        use windows::Win32::System::Registry::RegCloseKey;
+
+        let hkey = open_internet_settings();
+        let enabled = read_reg_u32(hkey, w!("ProxyEnable")).unwrap_or(0) != 0;
+        unsafe {
+            let _ = RegCloseKey(hkey);
+        }
+        match read_system_proxy() {
+            Some(addr) => {
+                assert!(enabled, "代理没开时不应返回地址");
+                assert!(addr.contains(':'), "返回的地址应带端口: {addr}");
+            }
+            None => assert!(!enabled, "代理开着时不应返回 None"),
+        }
+    }
 }
