@@ -1,12 +1,97 @@
-use crate::{error::Error, APP};
+use crate::{
+    credentials::{transform, Mode},
+    APP,
+};
 use dirs::config_dir;
 use log::{info, warn};
-use serde_json::{json, Value};
-use std::sync::Mutex;
-use tauri::{Manager, Wry};
-use tauri_plugin_store::{Store, StoreBuilder};
+use serde_json::{json, Map, Value};
+use std::{
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+use tauri::Manager;
 
-pub struct StoreWrapper(pub Mutex<Store<Wry>>);
+type Settings = Map<String, Value>;
+pub struct Config {
+    path: PathBuf,
+    data: Mutex<Settings>,
+}
+
+pub fn decode(bytes: &[u8]) -> io::Result<Settings> {
+    let mut value: Value = serde_json::from_slice(bytes)?;
+    transform(&mut value, &Mode::Read)?;
+    match value {
+        Value::Object(data) => Ok(data),
+        _ => Err(io::Error::other("Invalid settings")),
+    }
+}
+
+pub fn persist(path: &Path, data: &Settings) -> io::Result<()> {
+    let mut value = Value::Object(data.clone());
+    transform(&mut value, &Mode::Protect)?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::other("config directory"))?;
+    std::fs::create_dir_all(dir)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer_pretty(&mut file, &value)?;
+    file.flush()?;
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+// 恢复副本与主文件使用相同的 DPAPI 密文，避免在迁移旧配置时额外保存明文。
+fn refresh_recovery(path: &Path) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::other("config directory"))?;
+    let mut copy = tempfile::NamedTempFile::new_in(dir)?;
+    io::copy(&mut std::fs::File::open(path)?, &mut copy)?;
+    copy.as_file().sync_all()?;
+    copy.persist(dir.join("config.recovery.json"))
+        .map_err(|e| e.error)?;
+    Ok(())
+}
+
+fn load_settings(path: &Path) -> io::Result<Settings> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Settings::new()),
+        Err(e) => return Err(e),
+    };
+    let parsed = serde_json::from_slice::<Value>(&bytes);
+    if let Ok(mut raw @ Value::Object(_)) = parsed {
+        // 账户不匹配或密钥不可用时必须停止，不能静默回退或重置。
+        let migrate = crate::credentials::needs_migration(&raw);
+        transform(&mut raw, &Mode::Read)?;
+        let Value::Object(data) = raw else {
+            unreachable!()
+        };
+        if migrate {
+            persist(path, &data)?;
+        }
+        if refresh_recovery(path).is_err() {
+            warn!("Unable to refresh settings recovery copy");
+        }
+        return Ok(data);
+    }
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::other("config directory"))?;
+    let fallback = decode(&std::fs::read(dir.join("config.recovery.json"))?)?;
+    let mut damaged = tempfile::Builder::new()
+        .prefix("config-damaged-")
+        .suffix(".bak")
+        .tempfile_in(dir)?;
+    damaged.write_all(&bytes)?;
+    damaged.as_file().sync_all()?;
+    damaged.keep().map_err(|e| e.error)?;
+    persist(path, &fallback)?;
+    warn!("Invalid settings file retained. Loaded recovery copy.");
+    Ok(fallback)
+}
 
 /// 把旧版本留下的应用数据搬到当前 identifier 目录下。
 ///
@@ -75,7 +160,7 @@ fn migrate_legacy_config(identifier: &str) {
     info!("migrated config from {} to {}", legacy_id, identifier);
 }
 
-fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+pub(crate) fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
@@ -89,195 +174,112 @@ fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()>
     Ok(())
 }
 
-pub fn init_config(app: &mut tauri::App) {
-    let identifier = app.config().tauri.bundle.identifier.clone();
-    // 先把旧版本的数据搬过来，再读配置
-    migrate_legacy_config(&identifier);
-    let config_path = config_dir().unwrap();
-    let config_path = config_path.join(&identifier);
-    let config_path = config_path.join("config.json");
-    info!("Load config from: {:?}", config_path);
-    let mut store = StoreBuilder::new(app.handle(), config_path).build();
-
-    match store.load() {
-        Ok(_) => info!("Config loaded"),
-        Err(e) => {
-            warn!("Config load error: {:?}", e);
-            info!("Config not found, creating new config");
-        }
+pub fn init_config(app: &mut tauri::App) -> io::Result<()> {
+    let id = &app.config().identifier;
+    if id == "com.lzc.pot-study" {
+        migrate_legacy_config(id);
     }
-    app.manage(StoreWrapper(Mutex::new(store)));
-    let _ = check_service_available();
+    let path = config_dir()
+        .ok_or_else(|| io::Error::other("config directory"))?
+        .join(id)
+        .join("config.json");
+    let data = load_settings(&path)?;
+    app.manage(Config {
+        path,
+        data: Mutex::new(data),
+    });
+    Ok(())
 }
 
-fn check_available(list: Vec<String>, builtin: Vec<&str>, plugin: Vec<String>, key: &str) {
-    let origin_length = list.len();
-    let mut new_list = list.clone();
-    for service in list {
-        let name = service.split("@").collect::<Vec<&str>>()[0];
-        let mut is_available = true;
-        if name.starts_with("plugin") {
-            if !plugin.contains(&name.to_string()) {
-                is_available = false;
-            }
-        } else {
-            if !builtin.contains(&name) {
-                is_available = false;
-            }
+fn can_read(label: &str, key: &str) -> bool {
+    match label {
+        "config" => true,
+        "screenshot" | "updater" => matches!(
+            key,
+            "app_theme"
+                | "app_language"
+                | "app_font"
+                | "app_fallback_font"
+                | "app_font_size"
+                | "transparent"
+        ),
+        "translate" | "recognize" => {
+            key != "server_token"
+                && !key.starts_with("webdav_")
+                && !key.starts_with("aliyun_")
+                && !(label == "recognize" && key.starts_with("study_"))
         }
-        if !is_available {
-            new_list.retain(|x| x != &service);
-        }
-    }
-    if new_list.len() != origin_length {
-        set(key, new_list);
+        _ => false,
     }
 }
 
-pub fn check_service_available() -> Result<(), Error> {
-    let builtin_recognize_list: Vec<&str> = vec![
-        "baidu_ocr",
-        "baidu_accurate_ocr",
-        "baidu_img_ocr",
-        "iflytek_ocr",
-        "iflytek_intsig_ocr",
-        "iflytek_latex_ocr",
-        "qrcode",
-        "simple_latex_ocr",
-        "system",
-        "tencent_ocr",
-        "tencent_accurate_ocr",
-        "tencent_img_ocr",
-        "tesseract",
-        "volcengine_ocr",
-        "volcengine_multi_lang_ocr",
-    ];
-    let builtin_translate_list: Vec<&str> = vec![
-        "alibaba",
-        "baidu",
-        "baidu_field",
-        "bing",
-        "bing_dict",
-        "caiyun",
-        "cambridge_dict",
-        "chatglm",
-        "deepl",
-        "ecdict",
-        "lingva",
-        "geminipro",
-        "niutrans",
-        "ollama",
-        "openai",
-        "google",
-        "tencent",
-        "transmart",
-        "volcengine",
-        "yandex",
-        "youdao",
-    ];
-    let builtin_tts_list: Vec<&str> = vec!["lingva_tts"];
-    let builtin_collection_list: Vec<&str> = vec!["anki", "eudic"];
+#[test]
+fn settings_are_scoped_by_window() {
+    for label in ["screenshot", "updater", "translate", "recognize"] {
+        assert!(can_read(label, "app_language"));
+        for private in ["server_token", "webdav_password", "aliyun_access_token"] {
+            assert!(!can_read(label, private));
+        }
+        assert_eq!(can_read(label, "study_services"), label == "translate");
+    }
+    assert!(can_read("config", "webdav_password"));
+    assert!(!can_read("other", "app_theme"));
+}
 
-    let plugin_recognize_list: Vec<String> = get_plugin_list("recognize").unwrap_or_default();
-    let plugin_translate_list: Vec<String> = get_plugin_list("translate").unwrap_or_default();
-    let plugin_tts_list: Vec<String> = get_plugin_list("tts").unwrap_or_default();
-    let plugin_collection_list: Vec<String> = get_plugin_list("collection").unwrap_or_default();
-    if let Some(recognize_service_list) = get("recognize_service_list") {
-        let recognize_service_list: Vec<String> = serde_json::from_value(recognize_service_list)?;
-        check_available(
-            recognize_service_list,
-            builtin_recognize_list,
-            plugin_recognize_list,
-            "recognize_service_list",
-        );
+#[tauri::command]
+pub fn read_settings(window: tauri::Window, keys: Vec<String>) -> Settings {
+    let state = APP.get().unwrap().state::<Config>();
+    let data = state.data.lock().unwrap();
+    keys.into_iter()
+        .filter(|key| can_read(window.label(), key))
+        .filter_map(|k| data.get(&k).cloned().map(|v| (k, v)))
+        .collect()
+}
+
+#[tauri::command]
+pub fn write_settings(
+    window: tauri::Window,
+    values: Settings,
+    remove: Vec<String>,
+    defaults: Settings,
+) -> Result<(), String> {
+    if !matches!(window.label(), "config" | "translate" | "recognize")
+        || values
+            .keys()
+            .chain(defaults.keys())
+            .chain(remove.iter())
+            .any(|k| !can_read(window.label(), k))
+    {
+        return Err("Settings unavailable in this window".into());
     }
-    if let Some(translate_service_list) = get("translate_service_list") {
-        let translate_service_list: Vec<String> = serde_json::from_value(translate_service_list)?;
-        check_available(
-            translate_service_list,
-            builtin_translate_list,
-            plugin_translate_list,
-            "translate_service_list",
-        );
+    apply_settings(values, remove, defaults)
+}
+
+fn apply_settings(values: Settings, remove: Vec<String>, defaults: Settings) -> Result<(), String> {
+    let state = APP.get().unwrap().state::<Config>();
+    let mut data = state.data.lock().unwrap();
+    let mut next = data.clone();
+    for (k, v) in defaults {
+        next.entry(k).or_insert(v);
     }
-    if let Some(tts_service_list) = get("tts_service_list") {
-        let tts_service_list: Vec<String> = serde_json::from_value(tts_service_list)?;
-        check_available(
-            tts_service_list,
-            builtin_tts_list,
-            plugin_tts_list,
-            "tts_service_list",
-        );
+    next.extend(values);
+    for k in remove {
+        next.remove(&k);
     }
-    if let Some(collection_service_list) = get("collection_service_list") {
-        let collection_service_list: Vec<String> = serde_json::from_value(collection_service_list)?;
-        check_available(
-            collection_service_list,
-            builtin_collection_list,
-            plugin_collection_list,
-            "collection_service_list",
-        );
+    if next != *data {
+        persist(&state.path, &next).map_err(|e| e.to_string())?;
+        if refresh_recovery(&state.path).is_err() {
+            warn!("Unable to refresh settings recovery copy");
+        }
+        *data = next;
     }
     Ok(())
 }
 
-pub fn get_plugin_list(plugin_type: &str) -> Option<Vec<String>> {
-    let app_handle = APP.get().unwrap();
-    let config_dir = dirs::config_dir()?;
-    let config_dir = config_dir.join(app_handle.config().tauri.bundle.identifier.clone());
-    let plugin_dir = config_dir.join("plugins");
-    let plugin_dir = plugin_dir.join(plugin_type);
-
-    // dirs in plugin_dir
-    let mut plugin_list = vec![];
-    if plugin_dir.exists() {
-        let read_dir = match std::fs::read_dir(plugin_dir) {
-            Ok(v) => v,
-            // 整个目录读不了才放弃；单个条目坏掉不能拖垮列表
-            Err(e) => {
-                warn!("read plugin dir failed: {:?}", e);
-                return None;
-            }
-        };
-        for entry in read_dir {
-            // 一个条目出错（权限、已删除、非 UTF-8 文件名）就跳过它。
-            // 这里原来用 `?`，任意一项失败整个函数返回 None，
-            // 调用方拿到空列表后会把用户配置里的插件服务全删掉。
-            let entry = match entry {
-                Ok(v) => v,
-                Err(e) => {
-                    warn!("skip unreadable plugin entry: {:?}", e);
-                    continue;
-                }
-            };
-
-            if entry.path().is_dir() {
-                let name = match entry.file_name().to_str() {
-                    Some(v) => v.to_string(),
-                    None => {
-                        warn!("skip plugin dir with non-utf8 name: {:?}", entry.path());
-                        continue;
-                    }
-                };
-                if name.starts_with("plugin") {
-                    plugin_list.push(name);
-                } else {
-                    // Remove old plugin
-                    let _ = std::fs::remove_dir_all(entry.path());
-                }
-            }
-        }
-    }
-    Some(plugin_list)
-}
-
 pub fn get(key: &str) -> Option<Value> {
-    let state = APP.get().unwrap().state::<StoreWrapper>();
-    let store = state.0.lock().unwrap();
-    match store.get(key) {
-        Some(value) => Some(value.clone()),
-        None => None,
-    }
+    let state = APP.get().unwrap().state::<Config>();
+    let data = state.data.lock().unwrap();
+    data.get(key).cloned()
 }
 
 // 下面三个是带类型的读取：值缺失和类型不符都返回 None。
@@ -297,18 +299,129 @@ pub fn get_str(key: &str) -> Option<String> {
 }
 
 pub fn set<T: serde::ser::Serialize>(key: &str, value: T) {
-    let state = APP.get().unwrap().state::<StoreWrapper>();
-    let mut store = state.0.lock().unwrap();
-    let _ = store.insert(key.to_string(), json!(value));
-    // 写盘失败（磁盘满、杀软锁文件、权限）不该让进程退出：
-    // 内存里的值已经更新，本次会话能继续用，只是没落盘
-    if let Err(e) = store.save() {
-        warn!("save config failed for key {}: {:?}", key, e);
+    let mut values = Settings::new();
+    values.insert(key.to_owned(), json!(value));
+    if let Err(e) = apply_settings(values, vec![], Settings::new()) {
+        warn!("save config failed for key {}: {}", key, e);
     }
 }
 
 pub fn is_first_run() -> bool {
-    let state = APP.get().unwrap().state::<StoreWrapper>();
-    let store = state.0.lock().unwrap();
-    store.is_empty()
+    APP.get()
+        .unwrap()
+        .state::<Config>()
+        .data
+        .lock()
+        .unwrap()
+        .is_empty()
+}
+
+pub fn restore(staging: &Path) -> io::Result<()> {
+    let state = APP.get().unwrap().state::<Config>();
+    let mut data = state.data.lock().unwrap();
+    let mut next = decode(&std::fs::read(staging.join("config.json"))?)?;
+    // 还原外部备份时保留本机 API 的认证策略。
+    next.remove("server_token");
+    if let Some(token) = data.get("server_token") {
+        next.insert("server_token".into(), token.clone());
+    }
+    persist(&staging.join("config.json"), &next)?;
+    refresh_recovery(&staging.join("config.json"))?;
+    let _history = crate::history::ACCESS
+        .lock()
+        .map_err(|_| io::Error::other("History unavailable"))?;
+    replace_files(state.path.parent().unwrap(), staging)?;
+    *data = next;
+    Ok(())
+}
+
+fn replace_files(root: &Path, staging: &Path) -> io::Result<()> {
+    let rollback = tempfile::Builder::new()
+        .prefix("before-restore-")
+        .tempdir_in(root)?
+        .keep();
+    let mut moved = Vec::new();
+    let mut installed = Vec::new();
+    let result = (|| {
+        for name in [
+            "history.db-shm",
+            "history.db-wal",
+            "history.db",
+            "plugins",
+            "config.recovery.json",
+            "config.json",
+        ] {
+            if name.starts_with("history") && !staging.join("history.db").exists() {
+                continue;
+            }
+            if name == "plugins" && !staging.join(name).exists() {
+                continue;
+            }
+            if root.join(name).exists() {
+                std::fs::rename(root.join(name), rollback.join(name))?;
+                moved.push(name);
+            }
+            if staging.join(name).exists() && !name.ends_with("-shm") && !name.ends_with("-wal") {
+                std::fs::rename(staging.join(name), root.join(name))?;
+                installed.push(name);
+            }
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        for name in installed.into_iter().rev() {
+            std::fs::rename(root.join(name), staging.join(name))?;
+        }
+        for name in moved.into_iter().rev() {
+            std::fs::rename(rollback.join(name), root.join(name))?;
+        }
+    }
+    result
+}
+
+#[test]
+fn restore_keeps_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    let stage = tempfile::tempdir_in(dir.path()).unwrap();
+    for (path, text) in [(dir.path(), "old"), (stage.path(), "new")] {
+        std::fs::write(path.join("config.json"), text).unwrap();
+    }
+    replace_files(dir.path(), stage.path()).unwrap();
+    let backup = std::fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .find(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("before-restore")
+        })
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(backup.path().join("config.json")).unwrap(),
+        "old"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("config.json")).unwrap(),
+        "new"
+    );
+}
+
+#[test]
+fn recovers_invalid_json_but_not_unreadable_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    std::fs::write(&path, br#"{"apiKey":"test-only","setting":12}"#).unwrap();
+    let original = load_settings(&path).unwrap();
+    let copy = std::fs::read_to_string(dir.path().join("config.recovery.json")).unwrap();
+    assert!(!copy.contains("test-only"));
+    std::fs::write(&path, b"{bad").unwrap();
+    assert_eq!(load_settings(&path).unwrap(), original);
+    assert!(std::fs::read_dir(dir.path()).unwrap().flatten().any(|x| x
+        .file_name()
+        .to_string_lossy()
+        .starts_with("config-damaged-")));
+    let locked = br#"{"apiKey":{"$pot_dpapi":"invalid"}}"#;
+    std::fs::write(&path, locked).unwrap();
+    assert!(load_settings(&path).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), locked);
 }

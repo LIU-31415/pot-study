@@ -1,12 +1,15 @@
 use crate::config::{get, get_str, set};
-use crate::window::{input_translate, ocr_recognize, ocr_translate, selection_translate, study_translate};
+use crate::window::{
+    input_translate, ocr_recognize, ocr_translate, selection_translate, study_translate,
+};
 use crate::APP;
 use log::{info, warn};
-use tauri::{AppHandle, GlobalShortcutManager};
+use tauri::AppHandle;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 fn register<F>(app_handle: &AppHandle, name: &str, handler: F, key: &str) -> Result<(), String>
 where
-    F: Fn() + Send + 'static,
+    F: Fn() + Sync + Send + 'static,
 {
     let hotkey = {
         if key.is_empty() {
@@ -24,9 +27,12 @@ where
 
     if !hotkey.is_empty() {
         match app_handle
-            .global_shortcut_manager()
-            .register(hotkey.as_str(), handler)
-        {
+            .global_shortcut()
+            .on_shortcut(hotkey.as_str(), move |_, _, event| {
+                if event.state == ShortcutState::Pressed {
+                    handler()
+                }
+            }) {
             Ok(()) => {
                 info!("Registered global shortcut: {} for {}", hotkey, name);
             }
@@ -65,7 +71,12 @@ pub fn register_shortcut(shortcut: &str) -> Result<(), String> {
             // 只要有一个被其他软件占用，剩下的热键全部不注册，用户看到的是“全部没反应”
             let mut errors: Vec<String> = Vec::new();
 
-            if let Err(e) = register(app_handle, "hotkey_selection_translate", selection_translate, "") {
+            if let Err(e) = register(
+                app_handle,
+                "hotkey_selection_translate",
+                selection_translate,
+                "",
+            ) {
                 errors.push(format!("hotkey_selection_translate: {}", e));
             }
             // 学习模式热键：默认 Alt+S，未配置时写入默认值

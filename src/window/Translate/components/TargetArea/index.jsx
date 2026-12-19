@@ -18,15 +18,15 @@ import {
     LuRefreshCw,
     LuVolume2,
 } from 'react-icons/lu';
-import { BaseDirectory, readTextFile } from '@tauri-apps/api/fs';
-import { sendNotification } from '@tauri-apps/api/notification';
+import { BaseDirectory, readTextFile } from '@tauri-apps/plugin-fs';
+import { sendNotification } from '@tauri-apps/plugin-notification';
 import React, { useEffect, useState, useRef } from 'react';
-import { writeText } from '@tauri-apps/api/clipboard';
+import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import PulseLoader from 'react-spinners/PulseLoader';
 import { semanticColors } from '@nextui-org/theme';
 import toast from 'react-hot-toast';
 import { useTranslation } from 'react-i18next';
-import Database from 'tauri-plugin-sql-api';
+import { addToHistory } from '../../../../features/translate/history';
 import { useTheme } from 'next-themes';
 import { useAtomValue } from 'jotai';
 import { nanoid } from 'nanoid';
@@ -41,7 +41,7 @@ import { invoke_plugin } from '../../../../utils/invoke_plugin';
 import * as builtinServices from '../../../../services/translate';
 import * as builtinTtsServices from '../../../../services/tts';
 
-import { info, error as logError } from 'tauri-plugin-log-api';
+import { error as logError } from '@tauri-apps/plugin-log';
 import {
     INSTANCE_NAME_CONFIG_KEY,
     ServiceSourceType,
@@ -51,7 +51,7 @@ import {
     whetherPluginService,
 } from '../../../../utils/service_instance';
 
-let translateID = [];
+
 
 export default function TargetArea(props) {
     const { index, name, translateServiceInstanceList, pluginList, serviceInstanceConfigMap, ...drag } = props;
@@ -93,9 +93,11 @@ export default function TargetArea(props) {
 
     useEffect(() => {
         if (error) {
-            logError(`[${currentTranslateServiceInstanceKey}]happened error: ` + error);
+            logError('Translation failed');
         }
     }, [error]);
+
+    const request = useRef(null);
 
     // listen to translation
     useEffect(() => {
@@ -118,6 +120,7 @@ export default function TargetArea(props) {
             }
             translate();
         }
+        return () => { request.current?.abort(); };
     }, [
         sourceText,
         sourceLanguage,
@@ -127,30 +130,6 @@ export default function TargetArea(props) {
         currentTranslateServiceInstanceKey,
         clipboardMonitor,
     ]);
-
-    // todo: history panel use service instance key
-    const addToHistory = async (text, source, target, serviceInstanceKey, result) => {
-        const db = await Database.load('sqlite:history.db');
-
-        await db
-            .execute(
-                'INSERT into history (text, source, target, service, result, timestamp) VALUES ($1, $2, $3, $4, $5, $6)',
-                [text, source, target, serviceInstanceKey, result, Date.now()]
-            )
-            .then(
-                (v) => {
-                    db.close();
-                },
-                (e) => {
-                    db.execute(
-                        'CREATE TABLE history(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL,source TEXT NOT NULL,target TEXT NOT NULL,service TEXT NOT NULL, result TEXT NOT NULL,timestamp INTEGER NOT NULL)'
-                    ).then(() => {
-                        db.close();
-                        addToHistory(text, source, target, serviceInstanceKey, result);
-                    });
-                }
-            );
-    };
 
     function invokeOnce(fn) {
         let isInvoke = false;
@@ -166,14 +145,15 @@ export default function TargetArea(props) {
     }
 
     const translate = async () => {
-        let id = nanoid();
-        translateID[index] = id;
+        request.current?.abort();
+        request.current = new AbortController();
+        const { signal } = request.current;
 
         const translateServiceName = getServiceName(currentTranslateServiceInstanceKey);
 
         if (whetherPluginService(currentTranslateServiceInstanceKey)) {
             const pluginInfo = pluginList['translate'][translateServiceName];
-            if (sourceLanguage in pluginInfo.language && targetLanguage in pluginInfo.language) {
+            if (pluginInfo?.language && sourceLanguage in pluginInfo.language && targetLanguage in pluginInfo.language) {
                 let newTargetLanguage = targetLanguage;
                 if (sourceLanguage === 'auto' && targetLanguage === detectLanguage) {
                     newTargetLanguage = translateSecondLanguage;
@@ -188,15 +168,15 @@ export default function TargetArea(props) {
                     config: instanceConfig,
                     detect: detectLanguage,
                     setResult: (v) => {
-                        if (translateID[index] !== id) return;
+                        if (signal.aborted) return;
                         setResult(v);
                         setHideOnce(false);
                     },
                     utils,
                 }).then(
                     (v) => {
-                        info(`[${currentTranslateServiceInstanceKey}]resolve:` + v);
-                        if (translateID[index] !== id) return;
+
+                        if (signal.aborted) return;
                         setResult(typeof v === 'string' ? v.trim() : v);
                         setIsLoading(false);
                         if (v !== '') {
@@ -236,8 +216,8 @@ export default function TargetArea(props) {
                         }
                     },
                     (e) => {
-                        info(`[${currentTranslateServiceInstanceKey}]reject:` + e);
-                        if (translateID[index] !== id) return;
+
+                        if (signal.aborted) return;
                         setError(e.toString());
                         setIsLoading(false);
                     }
@@ -246,6 +226,7 @@ export default function TargetArea(props) {
                 setError('Language not supported');
             }
         } else {
+            if (!builtinServices[translateServiceName]) { setError('Service unavailable'); return; }
             const LanguageEnum = builtinServices[translateServiceName].Language;
             if (sourceLanguage in LanguageEnum && targetLanguage in LanguageEnum) {
                 let newTargetLanguage = targetLanguage;
@@ -259,17 +240,18 @@ export default function TargetArea(props) {
                 builtinServices[translateServiceName]
                     .translate(sourceText.trim(), LanguageEnum[sourceLanguage], LanguageEnum[newTargetLanguage], {
                         config: instanceConfig,
+                        signal,
                         detect: detectLanguage,
                         setResult: (v) => {
-                            if (translateID[index] !== id) return;
+                            if (signal.aborted) return;
                             setResult(v);
                             setHideOnce(false);
                         },
                     })
                     .then(
                         (v) => {
-                            info(`[${currentTranslateServiceInstanceKey}]resolve:` + v);
-                            if (translateID[index] !== id) return;
+
+                            if (signal.aborted) return;
                             setResult(typeof v === 'string' ? v.trim() : v);
                             setIsLoading(false);
                             if (v !== '') {
@@ -309,8 +291,8 @@ export default function TargetArea(props) {
                             }
                         },
                         (e) => {
-                            info(`[${currentTranslateServiceInstanceKey}]reject:` + e);
-                            if (translateID[index] !== id) return;
+
+                            if (signal.aborted) return;
                             setError(e.toString());
                             setIsLoading(false);
                         }
@@ -335,7 +317,7 @@ export default function TargetArea(props) {
     useEffect(() => {
         if (ttsServiceList && getServiceSouceType(ttsServiceList[0]) === ServiceSourceType.PLUGIN) {
             readTextFile(`plugins/tts/${getServiceName(ttsServiceList[0])}/info.json`, {
-                dir: BaseDirectory.AppConfig,
+                baseDir: BaseDirectory.AppConfig,
             }).then((infoStr) => {
                 setTtsPluginInfo(JSON.parse(infoStr));
             });

@@ -1,5 +1,5 @@
-import { fetch, Body } from '@tauri-apps/api/http';
-import { invoke } from '@tauri-apps/api';
+import { fetch, Body } from '../infrastructure/http';
+import { invoke } from '@tauri-apps/api/core';
 import { store } from './store';
 import { v4 as uuidv4 } from 'uuid';
 
@@ -344,8 +344,8 @@ function runEngine(engine, text) {
 
 // 返回语言代码；检测全部失败时返回 null，由调用方兜底
 // （不能一直 reject，否则学习模式会卡在等检测上不翻译）
-export default async function detect(text) {
-    const engine = (await store.get('translate_detect_engine')) ?? 'baidu';
+export default async function detect(text, selectedEngine) {
+    const engine = selectedEngine ?? (await store.get('translate_detect_engine')) ?? 'baidu';
 
     // 用户主动选了本地检测，就不要再套超时和降级
     if (engine === 'local') {

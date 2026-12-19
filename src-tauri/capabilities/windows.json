@@ -1,0 +1,178 @@
+[
+    {
+        "identifier": "common",
+        "platforms": [
+            "windows"
+        ],
+        "windows": [
+            "config",
+            "translate",
+            "recognize",
+            "screenshot",
+            "updater"
+        ],
+        "permissions": [
+            "shared-settings",
+            "core:default",
+            "os:default",
+            "log:default",
+            "core:window:allow-show",
+            "core:window:allow-hide",
+            "core:window:allow-close",
+            "core:window:allow-set-focus",
+            "core:window:allow-set-resizable",
+            "core:window:allow-start-dragging"
+        ]
+    },
+    {
+        "identifier": "services",
+        "platforms": [
+            "windows"
+        ],
+        "windows": [
+            "config",
+            "translate",
+            "recognize"
+        ],
+        "permissions": [
+            "run-services",
+            "clipboard-manager:allow-write-text",
+            "notification:allow-notify",
+            "opener:allow-open-url",
+            {
+                "identifier": "opener:allow-default-urls"
+            },
+            {
+                "identifier": "fs:allow-read-text-file",
+                "allow": [
+                    {
+                        "path": "$APPCONFIG/plugins/**"
+                    }
+                ]
+            },
+            {
+                "identifier": "fs:allow-read-file",
+                "allow": [
+                    {
+                        "path": "$APPCACHE/pot_screenshot_cut.png"
+                    }
+                ]
+            },
+            {
+                "identifier": "http:default",
+                "allow": [
+                    {
+                        "url": "https://*:*/*"
+                    },
+                    {
+                        "url": "http://*:*/*"
+                    }
+                ]
+            },
+            "edit-settings",
+            "core:window:allow-set-size",
+            "core:window:allow-set-always-on-top",
+            "core:window:allow-minimize",
+            "core:window:allow-maximize",
+            "core:window:allow-unmaximize"
+        ]
+    },
+    {
+        "identifier": "models",
+        "platforms": [
+            "windows"
+        ],
+        "windows": [
+            "config",
+            "translate"
+        ],
+        "permissions": [
+            "stream-models",
+            "dialog:allow-save"
+        ]
+    },
+    {
+        "identifier": "settings",
+        "platforms": [
+            "windows"
+        ],
+        "windows": [
+            "config"
+        ],
+        "permissions": [
+            "manage-settings",
+            "dialog:allow-open",
+            "autostart:default",
+            "global-shortcut:allow-is-registered",
+            "global-shortcut:allow-unregister",
+            {
+                "identifier": "fs:allow-remove",
+                "allow": [
+                    {
+                        "path": "$APPCONFIG/plugins/*/*"
+                    }
+                ]
+            },
+            {
+                "identifier": "opener:allow-open-path",
+                "allow": [
+                    {
+                        "path": "$APPCONFIG"
+                    },
+                    {
+                        "path": "$APPLOG"
+                    }
+                ]
+            }
+        ]
+    },
+    {
+        "identifier": "translation",
+        "platforms": [
+            "windows"
+        ],
+        "windows": [
+            "translate"
+        ],
+        "permissions": [
+            "translate-text"
+        ]
+    },
+    {
+        "identifier": "capture",
+        "platforms": [
+            "windows"
+        ],
+        "windows": [
+            "screenshot"
+        ],
+        "permissions": [
+            "capture-image"
+        ]
+    },
+    {
+        "identifier": "recognition",
+        "platforms": [
+            "windows"
+        ],
+        "windows": [
+            "recognize"
+        ],
+        "permissions": [
+            "copy-image"
+        ]
+    },
+    {
+        "identifier": "updates",
+        "platforms": [
+            "windows"
+        ],
+        "windows": [
+            "updater"
+        ],
+        "permissions": [
+            "updater:default",
+            "process:allow-restart"
+        ]
+    }
+]

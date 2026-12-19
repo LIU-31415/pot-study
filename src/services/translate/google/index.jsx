@@ -1,4 +1,4 @@
-import { fetch } from '@tauri-apps/api/http';
+import { fetch } from '../../../infrastructure/http';
 
 export async function translate(text, from, to, options = {}) {
     const { config } = options;

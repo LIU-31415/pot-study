@@ -1,23 +1,21 @@
 import { Code, Card, CardBody, Button, Progress, Skeleton } from '@nextui-org/react';
-import { checkUpdate, installUpdate } from '@tauri-apps/api/updater';
+import { check } from '@tauri-apps/plugin-updater';
 import React, { useEffect, useState } from 'react';
-import { appWindow } from '@tauri-apps/api/window';
-import { relaunch } from '@tauri-apps/api/process';
+import { appWindow } from '../../infrastructure/window';
+import { relaunch } from '@tauri-apps/plugin-process';
 import toast from 'react-hot-toast';
 import { useTranslation } from 'react-i18next';
-import { listen } from '@tauri-apps/api/event';
 import ReactMarkdown from 'react-markdown';
 
 import { useConfig, useToastStyle } from '../../hooks';
 import { osType } from '../../utils/env';
 
-let unlisten = 0;
-let eventId = 0;
-
 export default function Updater() {
     const [transparent] = useConfig('transparent', true);
     const [downloaded, setDownloaded] = useState(0);
     const [total, setTotal] = useState(0);
+    const [update, setUpdate] = useState(null);
+    const [installing, setInstalling] = useState(false);
     const [body, setBody] = useState('');
     const { t } = useTranslation();
     const toastStyle = useToastStyle();
@@ -26,32 +24,20 @@ export default function Updater() {
         if (appWindow.label === 'updater') {
             appWindow.show();
         }
-        checkUpdate().then(
-            (update) => {
-                if (update.shouldUpdate) {
-                    setBody(update.manifest.body);
-                } else {
-                    setBody(t('updater.latest'));
-                }
-            },
-            (e) => {
-                setBody(e.toString());
-                toast.error(e.toString(), { style: toastStyle });
-            }
-        );
-        if (unlisten === 0) {
-            unlisten = listen('tauri://update-download-progress', (e) => {
-                if (eventId === 0) {
-                    eventId = e.id;
-                }
-                if (e.id === eventId) {
-                    setTotal(e.payload.contentLength);
-                    setDownloaded((a) => {
-                        return a + e.payload.chunkLength;
-                    });
-                }
-            });
-        }
+        let active = true;
+        let current;
+        check().then((result) => {
+            if (!active) return result?.close();
+            current = result;
+            setUpdate(result);
+            setBody(result ? result.body || result.version : t('updater.latest'));
+        }).catch((error) => {
+            if (active) setBody(String(error));
+        });
+        return () => {
+            active = false;
+            current?.close();
+        };
     }, []);
 
     return (
@@ -135,7 +121,8 @@ export default function Updater() {
                 <Progress
                     aria-label='Downloading...'
                     label={t('updater.progress')}
-                    value={(downloaded / total) * 100}
+                    isIndeterminate={!total}
+                    value={total ? (downloaded / total) * 100 : 0}
                     classNames={{
                         base: 'w-full px-[80px]',
                         track: 'drop-shadow-md border border-default',
@@ -151,16 +138,22 @@ export default function Updater() {
             <div className='grid gap-4 grid-cols-2 h-[50px] my-[10px] mx-[80px]'>
                 <Button
                     variant='flat'
-                    isLoading={downloaded !== 0}
-                    isDisabled={downloaded !== 0}
+                    isLoading={installing}
+                    isDisabled={!update || installing}
                     color='primary'
                     onPress={() => {
-                        installUpdate().then(
+                        setInstalling(true);
+                        update.downloadAndInstall(({ event, data }) => {
+                            if (event === 'Started') setTotal(data.contentLength ?? 0);
+                            if (event === 'Progress') setDownloaded((n) => n + data.chunkLength);
+                        }).then(
                             () => {
                                 toast.success(t('updater.installed'), { style: toastStyle, duration: 10000 });
                                 relaunch();
                             },
                             (e) => {
+                                setInstalling(false);
+                                setDownloaded(0);
                                 toast.error(e.toString(), { style: toastStyle });
                             }
                         );

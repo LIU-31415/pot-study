@@ -1,4 +1,4 @@
-import { type, arch as archFn, version } from '@tauri-apps/api/os';
+import { type, arch as archFn, version } from '@tauri-apps/plugin-os';
 import { getVersion } from '@tauri-apps/api/app';
 
 export let osType = '';
@@ -14,7 +14,7 @@ export async function initEnv() {
         version(),
         getVersion(),
     ]);
-    osType = t;
+    osType = { windows: 'Windows_NT', macos: 'Darwin', linux: 'Linux' }[t] ?? t;
     arch = a;
     osVersion = v;
     appVersion = av;

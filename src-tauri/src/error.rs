@@ -1,13 +1,15 @@
 // create the error type that represents all errors possible in our program
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("History database operation failed")]
+    History(#[from] rusqlite::Error),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
-    Error(#[from] Box<dyn std::error::Error>),
-    #[error(transparent)]
+    Message(#[from] Box<dyn std::error::Error>),
+    #[error("Backup network request failed")]
     Dav(#[from] reqwest_dav::Error),
-    #[error(transparent)]
+    #[error("Backup network request failed")]
     DavRe(#[from] reqwest_dav::re_exports::reqwest::Error),
     #[error(transparent)]
     Serde(#[from] serde_json::Error),
@@ -25,7 +27,7 @@ pub enum Error {
     Image(#[from] image::ImageError),
     #[error(transparent)]
     Selection(#[from] font_kit::error::SelectionError),
-    #[error(transparent)]
+    #[error("Backup network request failed")]
     Reqwest(#[from] reqwest::Error),
 }
 

@@ -1,45 +1,87 @@
 use crate::window::text_translate;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
-use tauri::{ClipboardManager, Manager};
+use std::{
+    ptr::{null, null_mut},
+    sync::Mutex,
+};
+use tauri_plugin_clipboard_manager::ClipboardExt;
+use windows_sys::Win32::{
+    System::DataExchange::{AddClipboardFormatListener, RemoveClipboardFormatListener},
+    UI::WindowsAndMessaging::*,
+};
 
-pub struct ClipboardMonitorEnableWrapper(pub Mutex<String>);
+// 旧线程可能还在等待 WebView 主线程，切换时只发停止信号，不在 UI 线程 join。
+static LISTENER: Mutex<(u64, usize)> = Mutex::new((0, 0));
 
-// 每次启动监听都递增。旧线程醒来发现代号变了就自己退出，
-// 否则快速「关→开」会让两个线程并存，各吃一份剪贴板
-static CLIPBOARD_GEN: AtomicU64 = AtomicU64::new(0);
-
-pub fn start_clipboard_monitor(app_handle: tauri::AppHandle) {
-    let my_gen = CLIPBOARD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    // 用独立 OS 线程而不是 async task：循环里是 std::thread::sleep，
-    // 放进 tokio 会永久占住一个 worker，核数少的机器上会明显拖慢其他异步命令
-    std::thread::spawn(move || {
-        let mut pre_text = "".to_string();
-        loop {
-            // 已经有更新的监视线程起来了，这个就退场
-            if CLIPBOARD_GEN.load(Ordering::SeqCst) != my_gen {
-                break;
+pub fn set_clipboard_monitor(app: tauri::AppHandle, enabled: bool) {
+    let generation = {
+        let mut active = LISTENER.lock().unwrap();
+        if active.1 != 0 {
+            // 对本模块创建的消息窗口发送停止请求。
+            unsafe {
+                PostMessageW(active.1 as _, WM_CLOSE, 0, 0);
             }
-            let handle = app_handle.app_handle();
-            let state = handle.state::<ClipboardMonitorEnableWrapper>();
-            if let Ok(clipboard_monitor) = state.0.try_lock() {
-                if clipboard_monitor.contains("true") {
-                    if let Ok(result) = app_handle.clipboard_manager().read_text() {
-                        match result {
-                            Some(v) => {
-                                if v != pre_text {
-                                    text_translate(v.clone());
-                                    pre_text = v;
-                                }
-                            }
-                            None => {}
+        }
+        *active = (active.0 + 1, 0);
+        active.0
+    };
+    if !enabled {
+        return;
+    }
+    std::thread::spawn(move || {
+        // 消息窗口、监听注册与销毁始终在同一线程。
+        unsafe {
+            let hwnd = CreateWindowExW(
+                0,
+                windows_sys::w!("STATIC"),
+                null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                null_mut(),
+                null_mut(),
+                null(),
+            );
+            if hwnd.is_null() {
+                log::warn!("Clipboard window unavailable");
+                return;
+            }
+            {
+                let mut active = LISTENER.lock().unwrap();
+                if active.0 != generation || AddClipboardFormatListener(hwnd) == 0 {
+                    DestroyWindow(hwnd);
+                    return;
+                }
+                active.1 = hwnd as usize;
+            }
+            let mut previous = String::new();
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW(&mut msg, hwnd, 0, 0) > 0 {
+                if msg.message == WM_CLOSE || LISTENER.lock().unwrap().0 != generation {
+                    break;
+                }
+                if msg.message == WM_CLIPBOARDUPDATE {
+                    if let Ok(text) = app.clipboard().read_text() {
+                        if previous != text
+                            && !text.trim().is_empty()
+                            && LISTENER.lock().unwrap().0 == generation
+                        {
+                            previous = text.clone();
+                            text_translate(text);
                         }
                     }
                 } else {
-                    break;
+                    DispatchMessageW(&msg);
                 }
             }
-            std::thread::sleep(std::time::Duration::from_millis(500));
+            let mut active = LISTENER.lock().unwrap();
+            if active.0 == generation {
+                active.1 = 0;
+            }
+            RemoveClipboardFormatListener(hwnd);
+            DestroyWindow(hwnd);
         }
     });
 }

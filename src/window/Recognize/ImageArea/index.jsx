@@ -1,10 +1,10 @@
 import { Card, CardBody, CardFooter, Button, Tooltip } from '@nextui-org/react';
-import { appWindow } from '@tauri-apps/api/window';
+import { appWindow } from '../../../infrastructure/window';
 import React, { useEffect, useRef } from 'react';
-import { listen } from '@tauri-apps/api/event';
+
 import { LuCopy } from 'react-icons/lu';
 import { useTranslation } from 'react-i18next';
-import { invoke } from '@tauri-apps/api';
+import { invoke } from '@tauri-apps/api/core';
 import { atom, useAtom } from 'jotai';
 
 import { useConfig } from '../../../hooks';
@@ -37,7 +37,7 @@ export default function ImageArea() {
                     f();
                 });
             }
-            unlisten = listen('new_image', (_) => {
+            unlisten = appWindow.listen('new_image', (_) => {
                 load_img();
             });
         }

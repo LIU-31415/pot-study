@@ -1,4 +1,5 @@
-import { fetch, Body } from '@tauri-apps/api/http';
+import { modelFetch } from '../../../infrastructure/modelFetch';
+import { fetch, Body } from '../../../infrastructure/http';
 import { Language } from './info';
 
 export async function translate(text, from, to, options = {}) {
@@ -59,7 +60,7 @@ export async function translate(text, from, to, options = {}) {
     };
 
     if (stream) {
-        const res = await window.fetch(requestPath, {
+        const res = await modelFetch(requestPath, {
             method: 'POST',
             headers: headers,
             body: JSON.stringify(body),

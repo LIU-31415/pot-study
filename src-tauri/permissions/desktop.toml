@@ -1,0 +1,31 @@
+[[permission]]
+identifier = "shared-settings"
+commands.allow = ["read_settings"]
+
+[[permission]]
+identifier = "edit-settings"
+commands.allow = ["write_settings", "open_devtools"]
+
+[[permission]]
+identifier = "manage-settings"
+commands.allow = ["register_shortcut_by_frontend", "update_tray", "font_list", "install_plugin", "history_clear", "history_page", "history_edit", "updater_window", "set_proxy", "unset_proxy", "sync_system_proxy", "webdav", "local", "aliyun"]
+
+[[permission]]
+identifier = "run-services"
+commands.allow = ["plugin_catalog", "plugin_read", "run_binary", "lang_detect", "get_base64", "system_ocr"]
+
+[[permission]]
+identifier = "stream-models"
+commands.allow = ["model_request", "cancel_model"]
+
+[[permission]]
+identifier = "translate-text"
+commands.allow = ["translation_snapshot", "history_add", "save_text_file", "open_config_window"]
+
+[[permission]]
+identifier = "capture-image"
+commands.allow = ["screenshot", "cut_image"]
+
+[[permission]]
+identifier = "copy-image"
+commands.allow = ["copy_img", "translate_recognized"]

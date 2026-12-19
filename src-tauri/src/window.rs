@@ -1,85 +1,53 @@
+#[cfg(target_os = "macos")]
 use std::fs;
 
 use crate::config::get;
 use crate::config::get_i64;
 use crate::config::get_str;
 use crate::config::set;
-use crate::StringWrapper;
+use crate::translation::dispatch;
 use crate::APP;
+#[cfg(target_os = "macos")]
 use dirs::cache_dir;
 use log::{info, warn};
-use tauri::Manager;
-use tauri::Monitor;
-use tauri::Window;
-use tauri::WindowBuilder;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-use window_shadows::set_shadow;
+use tauri::{Emitter, Listener, Manager, WebviewWindow as Window};
 
-// Get daemon window instance
-fn get_daemon_window() -> Window {
-    let app_handle = APP.get().unwrap();
-    match app_handle.get_window("daemon") {
-        Some(v) => v,
-        None => {
-            warn!("Daemon window not found, create new daemon window!");
-            WindowBuilder::new(
-                app_handle,
-                "daemon",
-                tauri::WindowUrl::App("daemon.html".into()),
-            )
-            .title("Daemon")
-            .additional_browser_args("--disable-web-security")
-            .visible(false)
-            .build()
-            .unwrap()
-        }
-    }
+// 显示器坐标使用物理像素，右边界与下边界属于相邻屏幕。
+fn contains_cursor(origin: (i32, i32), size: (u32, u32), x: i32, y: i32) -> bool {
+    let dx = i64::from(x) - i64::from(origin.0);
+    let dy = i64::from(y) - i64::from(origin.1);
+    (0..i64::from(size.0)).contains(&dx) && (0..i64::from(size.1)).contains(&dy)
 }
 
-// Get monitor where the mouse is currently located
-fn get_current_monitor(x: i32, y: i32) -> Monitor {
-    info!("Mouse position: {}, {}", x, y);
-    let daemon_window = get_daemon_window();
-    let monitors = daemon_window.available_monitors().unwrap();
-
-    for m in monitors {
-        let size = m.size();
-        let position = m.position();
-
-        if x >= position.x
-            && x <= (position.x + size.width as i32)
-            && y >= position.y
-            && y <= (position.y + size.height as i32)
-        {
-            info!("Current Monitor: {:?}", m);
-            return m;
-        }
-    }
-    warn!("Current Monitor not found, using primary monitor");
-    daemon_window.primary_monitor().unwrap().unwrap()
+#[test]
+fn monitor_edges_and_negative_origins() {
+    let left = (-1920, -400);
+    assert!(contains_cursor(left, (1920, 1080), -1, -400));
+    assert!(!contains_cursor(left, (1920, 1080), 0, 0));
+    assert!(!contains_cursor(left, (1920, 1080), -200, 680));
+    assert!(contains_cursor((0, 0), (2560, 1440), 0, 0));
 }
 
 // Creating a window on the mouse monitor
-fn build_window(label: &str, title: &str) -> (Window, bool) {
-    use mouse_position::mouse_position::{Mouse, Position};
-
+fn build_window(label: &str, title: &str, initial: Option<&str>) -> (Window, bool) {
     // 埋点：从进入这个函数到 webview 创建完成（含显示器枚举、WebView2 初始化）
     let started = std::time::Instant::now();
 
-    let mouse_position = match Mouse::get_mouse_position() {
-        Mouse::Position { x, y } => Position { x, y },
-        Mouse::Error => {
-            warn!("Mouse position not found, using (0, 0) as default");
-            Position { x: 0, y: 0 }
-        }
-    };
-    let current_monitor = get_current_monitor(mouse_position.x, mouse_position.y);
-    let position = current_monitor.position();
-
     let app_handle = APP.get().unwrap();
-    match app_handle.get_window(label) {
+    match app_handle.get_webview_window(label) {
         Some(v) => {
-            info!("Window existence: {}", label);
+            if label == "translate" && PREWARMED.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                // 预热或重置后的窗口首次划词仍需要按光标位置和模式设置尺寸。
+                position_on_cursor_monitor(&v);
+                return (v, false);
+            }
+            // 重复翻译时，前台窗口无需恢复、显示和抢焦点。隐藏模式由前端决定何时显示。
+            if label == "translate"
+                && (v.is_focused().unwrap_or(false)
+                    || crate::config::get_bool("translate_hide_window") == Some(true))
+            {
+                return (v, true);
+            }
             // 窗口可能是最小化状态（缩在任务栏），先恢复再置前，
             // 否则用户点“设置”后只能看到任务栏图标，还得再点一下才出来
             let _ = v.unminimize();
@@ -97,15 +65,19 @@ fn build_window(label: &str, title: &str) -> (Window, bool) {
             (v, true)
         }
         None => {
+            if label == "translate" {
+                PREWARMED.store(false, std::sync::atomic::Ordering::Release);
+                let local = get_str("translate_detect_engine").as_deref() == Some("local");
+                crate::lang_detect::window_opened(initial, local);
+            }
+
             info!("Window not existence, Creating new window: {}", label);
-            let mut builder = tauri::WindowBuilder::new(
+            let mut builder = tauri::WebviewWindowBuilder::new(
                 app_handle,
                 label,
-                tauri::WindowUrl::App("index.html".into()),
+                tauri::WebviewUrl::App("index.html".into()),
             )
-            .position(position.x.into(), position.y.into())
-            .additional_browser_args("--disable-web-security")
-            .focused(true)
+            .focused(label != "translate")
             .title(title)
             .visible(false);
 
@@ -117,7 +89,10 @@ fn build_window(label: &str, title: &str) -> (Window, bool) {
             }
             #[cfg(not(target_os = "macos"))]
             {
-                builder = builder.transparent(true).decorations(false);
+                builder = builder
+                    .transparent(true)
+                    .decorations(false)
+                    .shadow(label != "screenshot");
             }
             let window = builder.build().unwrap();
             info!(
@@ -126,12 +101,36 @@ fn build_window(label: &str, title: &str) -> (Window, bool) {
                 started.elapsed().as_millis()
             );
 
-            if label != "screenshot" {
-                #[cfg(not(target_os = "linux"))]
-                set_shadow(&window, true).unwrap_or_default();
-            }
-            let _ = window.current_monitor();
+            position_on_cursor_monitor(&window);
             (window, false)
+        }
+    }
+}
+
+static PREWARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn prewarm_translation() {
+    let (window, _) = build_window("translate", "Translate", None);
+    let _ = window.set_skip_taskbar(true);
+    mark_prewarmed();
+}
+
+pub fn mark_prewarmed() {
+    PREWARMED.store(true, std::sync::atomic::Ordering::Release);
+}
+
+fn position_on_cursor_monitor(window: &Window) {
+    use mouse_position::mouse_position::Mouse;
+    let Mouse::Position { x, y } = Mouse::get_mouse_position() else {
+        return;
+    };
+    if let Ok(monitors) = window.available_monitors() {
+        if let Some(screen) = monitors.into_iter().find(|m| {
+            let pos = m.position();
+            let size = m.size();
+            contains_cursor((pos.x, pos.y), (size.width, size.height), x, y)
+        }) {
+            let _ = window.set_position(*screen.position());
         }
     }
 }
@@ -140,7 +139,7 @@ pub fn config_window() {
     // 埋点：把「点了设置」到「窗口对象就绪」的耗时写进日志，
     // 用来区分慢在窗口创建还是慢在前端渲染
     let started = std::time::Instant::now();
-    let (window, exists) = build_window("config", "Config");
+    let (window, exists) = build_window("config", "Config", None);
     info!(
         "[perf] config window {} in {}ms",
         if exists { "reused" } else { "created" },
@@ -156,8 +155,12 @@ pub fn config_window() {
     let _ = window.set_focus();
 }
 
-fn translate_window() -> Window {
+pub(crate) fn translate_window(text: &str) -> Window {
     use mouse_position::mouse_position::{Mouse, Position};
+    let (window, exists) = build_window("translate", "Translate", Some(text));
+    if exists {
+        return window;
+    }
     // Mouse physical position
     let mut mouse_position = match Mouse::get_mouse_position() {
         Mouse::Position { x, y } => Position { x, y },
@@ -166,22 +169,18 @@ fn translate_window() -> Window {
             Position { x: 0, y: 0 }
         }
     };
-    let (window, exists) = build_window("translate", "Translate");
-    if exists {
-        return window;
-    }
     window.set_skip_taskbar(true).unwrap();
     // Get Translate Window Size：按当前模式取各自的尺寸（快捷 / 学习分开记）
-    let study_mode = {
-        let app_handle = APP.get().unwrap();
-        let s: tauri::State<crate::TranslateModeWrapper> = app_handle.state();
-        let m = s.0.lock().unwrap().clone();
-        m == "study"
-    };
+    let study_mode = crate::translation::is_study();
     let (w_key, h_key, w_default, h_default) = if study_mode {
         ("study_window_width", "study_window_height", 700, 620)
     } else {
-        ("translate_window_width", "translate_window_height", 350, 420)
+        (
+            "translate_window_width",
+            "translate_window_height",
+            350,
+            420,
+        )
     };
     // 「记住窗口大小」关掉时直接用默认尺寸。
     // 之前前端不保存了，这里却照样读旧值，开关等于没效果。
@@ -211,15 +210,19 @@ fn translate_window() -> Window {
         h_default
     };
     // 防御：异常值（负数、过大）回退到默认，与前端校验保持一致
-    if width < 200 || width > 4000 {
+    if !(200..=4000).contains(&width) {
         width = w_default;
     }
-    if height < 200 || height > 4000 {
+    if !(200..=4000).contains(&height) {
         height = h_default;
     }
 
-    let monitor = window.current_monitor().unwrap().unwrap();
-    let dpi = monitor.scale_factor();
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let dpi = monitor.as_ref().map_or(1.0, |m| m.scale_factor());
 
     window
         .set_size(tauri::PhysicalSize::new(
@@ -236,6 +239,9 @@ fn translate_window() -> Window {
     match position_type.as_str() {
         "mouse" => {
             // Adjust window position
+            let Some(monitor) = monitor else {
+                return window;
+            };
             let monitor_size = monitor.size();
             let monitor_size_width = monitor_size.width as f64;
             let monitor_size_height = monitor_size.height as f64;
@@ -268,14 +274,8 @@ fn translate_window() -> Window {
                 .unwrap();
         }
         _ => {
-            let position_x = match get_i64("translate_window_position_x") {
-                Some(v) => v,
-                None => 0,
-            };
-            let position_y = match get_i64("translate_window_position_y") {
-                Some(v) => v,
-                None => 0,
-            };
+            let position_x = get_i64("translate_window_position_x").unwrap_or_default();
+            let position_y = get_i64("translate_window_position_y").unwrap_or_default();
             window
                 .set_position(tauri::PhysicalPosition::new(
                     (position_x as f64) * dpi,
@@ -291,111 +291,29 @@ fn translate_window() -> Window {
 /// 取当前选区写入状态，返回本次要发给前端的文本。
 /// 取不到选区时（例如焦点在翻译窗口自己身上）沿用上一次的文字，
 /// 否则切换模式会把已有内容清空。
-fn take_selection_text(app_handle: &tauri::AppHandle) -> String {
-    use selection::get_text;
-    let text = get_text();
-    let state: tauri::State<StringWrapper> = app_handle.state();
-    let mut guard = state.0.lock().unwrap();
-    if !text.trim().is_empty() {
-        guard.replace_range(.., &text);
-    }
-    guard.clone()
-}
-
 pub fn selection_translate() {
-    let app_handle = APP.get().unwrap();
-    let text = take_selection_text(app_handle);
-    set_mode(app_handle, "quick");
-
-    let existed = app_handle.get_window("translate").is_some();
-    let window = translate_window();
-    if existed {
-        window.emit("new_text", text).unwrap();
-    }
+    dispatch("quick", selection::get_text(), true);
 }
-
 pub fn study_translate() {
-    let app_handle = APP.get().unwrap();
-    let text = take_selection_text(app_handle);
-    set_mode(app_handle, "study");
-
-    let existed = app_handle.get_window("translate").is_some();
-    let window = translate_window();
-    if existed {
-        window.emit("new_text_study", text).unwrap();
-    }
+    dispatch("study", selection::get_text(), true);
 }
-
-fn set_mode(app_handle: &tauri::AppHandle, mode: &str) {
-    let state: tauri::State<crate::TranslateModeWrapper> = app_handle.state();
-    state.0.lock().unwrap().replace_range(.., mode);
-}
-
 pub fn input_translate() {
-    let app_handle = APP.get().unwrap();
-    // 显式重置模式：否则上轮学习模式残留，新窗口会按学习模式尺寸和布局打开
-    set_mode(app_handle, "quick");
-    // Clear State
-    let state: tauri::State<StringWrapper> = app_handle.state();
-    state
-        .0
-        .lock()
-        .unwrap()
-        .replace_range(.., "[INPUT_TRANSLATE]");
-    let window = translate_window();
-    let position_type = match get_str("translate_window_position") {
-        Some(v) => v,
-        None => "mouse".to_string(),
-    };
-    if position_type == "mouse" {
-        window.center().unwrap();
-    }
-
-    window.emit("new_text", "[INPUT_TRANSLATE]").unwrap();
+    dispatch("quick", "[INPUT_TRANSLATE]".into(), false);
 }
-
 pub fn text_translate(text: String) {
-    let app_handle = APP.get().unwrap();
-    // Clear State
-    let state: tauri::State<StringWrapper> = app_handle.state();
-    state.0.lock().unwrap().replace_range(.., &text);
-    set_mode(app_handle, "quick");
-    let existed = app_handle.get_window("translate").is_some();
-    let window = translate_window();
-    if existed {
-        window.emit("new_text", text).unwrap();
-    }
+    dispatch("quick", text, false);
 }
-
 pub fn study_translate_text(text: String) {
-    let app_handle = APP.get().unwrap();
-    let state: tauri::State<StringWrapper> = app_handle.state();
-    state.0.lock().unwrap().replace_range(.., &text);
-    set_mode(app_handle, "study");
-    let existed = app_handle.get_window("translate").is_some();
-    let window = translate_window();
-    if existed {
-        window.emit("new_text_study", text).unwrap();
-    }
+    dispatch("study", text, false);
 }
-
 pub fn image_translate() {
-    let app_handle = APP.get().unwrap();
-    set_mode(app_handle, "quick");
-    let state: tauri::State<StringWrapper> = app_handle.state();
-    state
-        .0
-        .lock()
-        .unwrap()
-        .replace_range(.., "[IMAGE_TRANSLATE]");
-    let window = translate_window();
-    window.emit("new_text", "[IMAGE_TRANSLATE]").unwrap();
+    dispatch("quick", "[IMAGE_TRANSLATE]".into(), false);
 }
 
 pub fn recognize_window() {
-    let (window, exists) = build_window("recognize", "Recognize");
+    let (window, exists) = build_window("recognize", "Recognize", None);
     if exists {
-        window.emit("new_image", "").unwrap();
+        window.emit_to("recognize", "new_image", "").unwrap();
         return;
     }
     let width = match get_i64("recognize_window_width") {
@@ -412,8 +330,12 @@ pub fn recognize_window() {
             400
         }
     };
-    let monitor = window.current_monitor().unwrap().unwrap();
-    let dpi = monitor.scale_factor();
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let dpi = monitor.as_ref().map_or(1.0, |m| m.scale_factor());
     window
         .set_size(tauri::PhysicalSize::new(
             (width as f64) * dpi,
@@ -424,12 +346,12 @@ pub fn recognize_window() {
     // 新建窗口默认 visible(false)，不 show 就只剩任务栏图标
     let _ = window.show();
     let _ = window.set_focus();
-    window.emit("new_image", "").unwrap();
+    window.emit_to("recognize", "new_image", "").unwrap();
 }
 
 #[cfg(not(target_os = "macos"))]
 fn screenshot_window() -> Window {
-    let (window, _exists) = build_window("screenshot", "Screenshot");
+    let (window, _exists) = build_window("screenshot", "Screenshot", None);
 
     window.set_skip_taskbar(true).unwrap();
     #[cfg(target_os = "macos")]
@@ -452,7 +374,7 @@ pub fn ocr_recognize() {
     {
         let app_handle = APP.get().unwrap();
         let mut app_cache_dir_path = cache_dir().expect("Get Cache Dir Failed");
-        app_cache_dir_path.push(&app_handle.config().tauri.bundle.identifier);
+        app_cache_dir_path.push(&app_handle.config().identifier);
         if !app_cache_dir_path.exists() {
             // 创建目录
             fs::create_dir_all(&app_cache_dir_path).expect("Create Cache Dir Failed");
@@ -485,7 +407,7 @@ pub fn ocr_translate() {
     {
         let app_handle = APP.get().unwrap();
         let mut app_cache_dir_path = cache_dir().expect("Get Cache Dir Failed");
-        app_cache_dir_path.push(&app_handle.config().tauri.bundle.identifier);
+        app_cache_dir_path.push(&app_handle.config().identifier);
         if !app_cache_dir_path.exists() {
             // 创建目录
             fs::create_dir_all(&app_cache_dir_path).expect("Create Cache Dir Failed");
@@ -517,7 +439,7 @@ pub fn ocr_translate() {
 
 #[tauri::command(async)]
 pub fn updater_window() {
-    let (window, _exists) = build_window("updater", "Updater");
+    let (window, _exists) = build_window("updater", "Updater", None);
     window
         .set_min_size(Some(tauri::LogicalSize::new(600, 400)))
         .unwrap();

@@ -1,4 +1,4 @@
-import { fetch, Body } from '@tauri-apps/api/http';
+import { fetch, Body } from '../../../infrastructure/http';
 import CryptoJS from 'crypto-js';
 
 export async function recognize(base64, language, options = {}) {

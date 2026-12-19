@@ -1,3 +1,5 @@
+> Pot Study 当前维护 Windows x64 版本。安装和升级前请阅读 [安装说明](INSTALL.md)。下文保留上游项目的功能与接口说明。
+
 <img width="200px" src="public/icon.png" align="left"/>
 
 # Pot 学习版
@@ -6,7 +8,7 @@
 > 原项目已停止功能更新，本仓库在其基础上继续维护，主打逐句对照的学习模式。
 
 ![License](https://img.shields.io/badge/license-GPL--3.0-blue.svg)
-![Tauri](https://img.shields.io/badge/Tauri-1.8-blue?logo=tauri)
+![Tauri](https://img.shields.io/badge/Tauri-2.13-blue?logo=tauri)
 ![JavaScript](https://img.shields.io/badge/-JavaScript-yellow?logo=javascript&logoColor=white)
 ![Rust](https://img.shields.io/badge/-Rust-orange?logo=rust&logoColor=white)
 
@@ -108,7 +110,7 @@
 -   [x] 导出到生词本 ([支持接口](#支持接口))
 -   [x] 外部调用 ([详情](#外部调用))
 -   [x] 支持插件系统 ([插件系统](#插件系统))
--   [x] 支持所有 PC 平台 (Windows, macOS, Linux)
+-   [x] 本分支维护 Windows x64
 -   [x] 支持 Wayland (在 KDE、Gnome 以及 Hyprland 上测试)
 -   [x] 多语言支持
 
@@ -331,7 +333,7 @@ sudo pacman -S pot-translation
 
 </div>
 
-Pot 提供了完整的 HTTP 接口，以便可以被其他软件调用。您可以通过向 `127.0.0.1:port` 发送 HTTP 请求来调用 pot，其中的`port`是 pot 监听的端口号，默认为`60828`,可以在软件设置中进行更改。
+Windows 版默认监听 `127.0.0.1:60828`，可在常规设置中修改端口。启用接口令牌后，请在每次请求中添加 `Authorization: Bearer <令牌>`。未设置令牌时，仅接受不带 `Origin` 和 `Sec-Fetch-Site` 的本机请求。单次翻译的正文上限为 1 MiB。
 
 ## API 文档:
 
@@ -339,6 +341,7 @@ Pot 提供了完整的 HTTP 接口，以便可以被其他软件调用。您可�
 POST "/" => 翻译指定文本(body为需要翻译的文本),
 GET "/config" => 打开设置,
 POST "/translate" => 翻译指定文本(同"/"),
+POST "/study_translate" => 用学习模式逐句翻译正文,
 GET "/selection_translate" => 划词翻译,
 GET "/input_translate" => 输入翻译,
 GET "/ocr_recognize" => 截图OCR,
@@ -368,10 +371,10 @@ GET "/ocr_translate?screenshot=true" => 截图翻译,
 ### 调用流程
 
 1. 使用其他截图工具截图
-2. 将截图保存在 `$CACHE/com.pot-app.desktop/pot_screenshot_cut.png`
+2. 将截图保存在 `$CACHE/com.lzc.pot-study/pot_screenshot_cut.png`
 3. 向`127.0.0.1:port/ocr_recognize?screenshot=false`发送请求即可调用成功
 
-> `$CACHE`为系统缓存目录，例如在 Windows 上为`C:\Users\{用户名}\AppData\Local\com.pot-app.desktop\pot_screenshot_cut.png`
+> Windows 正式版的完整路径为 `%LOCALAPPDATA%\com.lzc.pot-study\pot_screenshot_cut.png`。
 
 ### 示例
 
@@ -459,11 +462,11 @@ windowrulev2 = move cursor 0 0, class:(pot), title:(Translator|PopClip|Screensho
 
 ### 环境要求
 
-Node.js >= 18.0.0
+Node.js 24.x（见 `.node-version`）
 
 pnpm >= 8.5.0
 
-Rust >= 1.80.0
+Rust stable（当前 Windows 使用 1.99.1）
 
 ### 开始编译
 
@@ -489,12 +492,12 @@ Rust >= 1.80.0
 4. 开发调试
 
     ```bash
-    pnpm tauri dev # Run the app in development mode
+    pnpm dev:preview # Windows 独立预览配置
     ```
 
 5. 打包构建
     ```bash
-    pnpm tauri build # Build into installation package
+    pnpm tauri build --config src-tauri/tauri.preview.conf.json --bundles nsis # Windows 预览版安装包
     ```
 
 <div align="center">

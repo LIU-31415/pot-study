@@ -1,13 +1,13 @@
+import { startupStep } from './features/translate/diagnostics';
 import { ThemeProvider as NextThemesProvider } from 'next-themes';
-import { appWindow } from '@tauri-apps/api/window';
+import { appWindow } from './infrastructure/window';
 import { NextUIProvider } from '@nextui-org/react';
 import ReactDOM from 'react-dom/client';
 import React from 'react';
 
-import { initStore } from './utils/store';
 import { initEnv } from './utils/env';
 import App from './App';
-import { error as logError, info } from 'tauri-plugin-log-api';
+import { error as logError, info } from '@tauri-apps/plugin-log';
 
 // 启动画面收起：纯视觉层，只做一次。
 // 埋点里的数字是「页面开始加载 → 首帧」的真实耗时，用于区分慢在 JS 解析还是别处。
@@ -31,14 +31,15 @@ if (import.meta.env.PROD) {
 
 // [dev] 把前端运行时错误写进日志，用于定位白屏
 window.addEventListener('error', (e) => {
-    logError(`[render] ${e.message} @ ${e.filename}:${e.lineno}:${e.colno}\nSTACK: ${(e.error && e.error.stack) || 'n/a'}`);
+    logError(`[render] line ${e.lineno}:${e.colno}`);
 });
 window.addEventListener('unhandledrejection', (e) => {
-    logError(`[promise] ${String(e.reason)}`);
+    logError('[promise] unhandled rejection');
 });
 
-initStore().then(async () => {
-    await initEnv();
+startupStep('entry');
+initEnv().then(() => {
+    startupStep('environment');
     const rootElement = document.getElementById('root');
     const root = ReactDOM.createRoot(rootElement);
     root.render(
@@ -52,6 +53,6 @@ initStore().then(async () => {
     requestAnimationFrame(() => requestAnimationFrame(hideBoot));
 });
 
-// 兜底：initStore 或渲染卡住时，启动画面不能一直挡着。
+// 兜底：环境初始化或渲染卡住时，启动画面不能一直挡着。
 // 比最坏情况（实测 11 秒）留足余量，正常路径不会走到这里
 setTimeout(hideBoot, 15000);

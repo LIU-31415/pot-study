@@ -1,11 +1,11 @@
 import { Modal, ModalContent, ModalHeader, ModalBody, ModalFooter, Button } from '@nextui-org/react';
-import { removeDir, BaseDirectory } from '@tauri-apps/api/fs';
-import { open as openInBrowser } from '@tauri-apps/api/shell';
+import { remove as removeDir, BaseDirectory } from '@tauri-apps/plugin-fs';
+import { openUrl as openInBrowser } from '@tauri-apps/plugin-opener';
 import toast from 'react-hot-toast';
 import { LuTrash2 } from 'react-icons/lu';
 import { useTranslation } from 'react-i18next';
-import { open } from '@tauri-apps/api/dialog';
-import { invoke } from '@tauri-apps/api';
+import { open } from '@tauri-apps/plugin-dialog';
+import { invoke } from '@tauri-apps/api/core';
 import React, { useState } from 'react';
 
 import { createServiceInstanceKey } from '../../../../../utils/service_instance';
@@ -69,7 +69,7 @@ export default function SelectPluginModal(props) {
                                             variant='flat'
                                             onPress={() => {
                                                 removeDir(`plugins/${pluginType}/${x}`, {
-                                                    dir: BaseDirectory.AppConfig,
+                                                    baseDir: BaseDirectory.AppConfig,
                                                     recursive: true,
                                                 }).then(
                                                     (v) => {

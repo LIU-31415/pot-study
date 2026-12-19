@@ -1,3 +1,4 @@
+import { modelFetch } from '../infrastructure/modelFetch';
 // 学习模式专用的 OpenAI 兼容服务工具：
 // 标准化配置 = 接口地址 + 密钥，模型列表由本模块自动探测拉取。
 import { store } from './store';
@@ -63,7 +64,7 @@ async function getJson(url, headers) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT);
     try {
-        const res = await window.fetch(url, { method: 'GET', headers, signal: ctrl.signal });
+        const res = await modelFetch(url, { method: 'GET', headers, signal: ctrl.signal });
         if (!res.ok) {
             throw { status: res.status };
         }
@@ -177,7 +178,16 @@ export function filterChatModels(list) {
 // 自动检测：按候选地址逐个尝试，先 Bearer 鉴权，全部 401/403 时再补一轮 api-key。
 // 成功返回 { models, hidden, url }（models 已滤掉非对话模型），
 // 失败抛出带各次尝试原因的 Error。
-export async function fetchModelList(inputUrl, apiKey) {
+const inFlight = new Map();
+export function fetchModelList(inputUrl, apiKey) {
+    const key = JSON.stringify([inputUrl, apiKey]);
+    if (!inFlight.has(key)) {
+        inFlight.set(key, loadModels(inputUrl, apiKey).finally(() => inFlight.delete(key)));
+    }
+    return inFlight.get(key);
+}
+
+async function loadModels(inputUrl, apiKey) {
     const normalized = /^https?:\/\//i.test(String(inputUrl ?? '')) ? String(inputUrl) : normalizeInputUrl(inputUrl);
     const candidates = modelsUrlCandidates(normalized);
     if (candidates.length === 0) {
@@ -273,7 +283,7 @@ async function probeModels(url, apiKey) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT);
     try {
-        const res = await window.fetch(url, {
+        const res = await modelFetch(url, {
             method: 'GET',
             headers: { Authorization: `Bearer ${apiKey}` },
             signal: ctrl.signal,

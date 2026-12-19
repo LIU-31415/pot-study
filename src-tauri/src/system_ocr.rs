@@ -3,68 +3,62 @@ use dirs::cache_dir;
 #[tauri::command(async)]
 #[cfg(target_os = "windows")]
 pub fn system_ocr(app_handle: tauri::AppHandle, lang: &str) -> Result<String, String> {
+    let path = cache_dir()
+        .ok_or("Cache directory unavailable")?
+        .join(&app_handle.config().identifier)
+        .join("pot_screenshot_cut.png");
+    recognize_png(&path, lang).map_err(|err| {
+        if err.code().0 == 0 {
+            "Language package not installed".to_owned()
+        } else {
+            format!("Windows OCR: {err}")
+        }
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn recognize_png(path: &std::path::Path, lang: &str) -> windows::core::Result<String> {
     use windows::core::HSTRING;
     use windows::Globalization::Language;
     use windows::Graphics::Imaging::BitmapDecoder;
     use windows::Media::Ocr::OcrEngine;
     use windows::Storage::{FileAccessMode, StorageFile};
 
-    let mut app_cache_dir_path = cache_dir().expect("Get Cache Dir Failed");
-    app_cache_dir_path.push(&app_handle.config().tauri.bundle.identifier);
-    app_cache_dir_path.push("pot_screenshot_cut.png");
-
-    let path = app_cache_dir_path.to_string_lossy().replace("\\\\?\\", "");
-
-    let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path))
-        .unwrap()
-        .get()
-        .unwrap();
-
-    let bitmap = BitmapDecoder::CreateWithIdAsync(
-        BitmapDecoder::PngDecoderId().unwrap(),
-        &file.OpenAsync(FileAccessMode::Read).unwrap().get().unwrap(),
-    )
-    .unwrap()
-    .get()
-    .unwrap();
-
-    let bitmap = bitmap.GetSoftwareBitmapAsync().unwrap().get().unwrap();
-
-    let engine = match lang {
-        "auto" => OcrEngine::TryCreateFromUserProfileLanguages(),
-        _ => {
-            if let Ok(language) = Language::CreateLanguage(&HSTRING::from(lang)) {
-                OcrEngine::TryCreateFromLanguage(&language)
-            } else {
-                return Err("Language Error".to_string());
-            }
-        }
+    // 截图文件可能在识别前被删除或被另一轮截图替换。让调用方处理错误，保留下一次识别能力。
+    let path = path.to_string_lossy();
+    let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
+    let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path))?.get()?;
+    let stream = file.OpenAsync(FileAccessMode::Read)?.get()?;
+    let decoder =
+        BitmapDecoder::CreateWithIdAsync(BitmapDecoder::PngDecoderId()?, &stream)?.get()?;
+    let bitmap = decoder.GetSoftwareBitmapAsync()?.get()?;
+    let engine = if lang == "auto" {
+        OcrEngine::TryCreateFromUserProfileLanguages()?
+    } else {
+        OcrEngine::TryCreateFromLanguage(&Language::CreateLanguage(&HSTRING::from(lang))?)?
     };
+    Ok(engine
+        .RecognizeAsync(&bitmap)?
+        .get()?
+        .Text()?
+        .to_string_lossy())
+}
 
-    match engine {
-        Ok(v) => Ok(v
-            .RecognizeAsync(&bitmap)
-            .unwrap()
-            .get()
-            .unwrap()
-            .Text()
-            .unwrap()
-            .to_string_lossy()),
-        Err(e) => {
-            if e.to_string().contains("0x00000000") {
-                Err("Language package not installed!\n\nSee: https://learn.microsoft.com/zh-cn/windows/powertoys/text-extractor#supported-languages".to_string())
-            } else {
-                Err(e.to_string())
-            }
-        }
-    }
+#[cfg(all(test, target_os = "windows"))]
+#[test]
+fn missing_or_invalid_image_returns_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.png");
+    assert!(recognize_png(&path, "auto").is_err());
+    std::fs::write(&path, b"invalid").unwrap();
+    assert!(recognize_png(&path, "auto").is_err());
 }
 
 #[tauri::command(async)]
 #[cfg(target_os = "macos")]
 pub fn system_ocr(app_handle: tauri::AppHandle, lang: &str) -> Result<String, String> {
     let mut app_cache_dir_path = cache_dir().expect("Get Cache Dir Failed");
-    app_cache_dir_path.push(&app_handle.config().tauri.bundle.identifier);
+    app_cache_dir_path.push(&app_handle.config().identifier);
     app_cache_dir_path.push("pot_screenshot_cut.png");
 
     let arch = std::env::consts::ARCH;
@@ -107,7 +101,7 @@ pub fn system_ocr(app_handle: tauri::AppHandle, lang: &str) -> Result<String, St
 #[cfg(target_os = "linux")]
 pub fn system_ocr(app_handle: tauri::AppHandle, lang: &str) -> Result<String, String> {
     let mut app_cache_dir_path = cache_dir().expect("Get Cache Dir Failed");
-    app_cache_dir_path.push(&app_handle.config().tauri.bundle.identifier);
+    app_cache_dir_path.push(&app_handle.config().identifier);
     app_cache_dir_path.push("pot_screenshot_cut.png");
     let mut args = ["", ""];
     if lang != "auto" {

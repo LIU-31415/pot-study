@@ -1,0 +1,233 @@
+import { beginTrace, claimTrace, traceCommit } from '../src/features/translate/diagnostics.js';
+import test from 'node:test';
+import { createSourceQueue, selectionText } from '../src/features/translate/source.js';
+import assert from 'node:assert/strict';
+import { batches, cacheKey, createCache, sameSentenceGroup, numberedStream, markdown, runBatches } from '../src/features/study/engine.js';
+import { readOpenAIStream } from '../src/features/translate/stream.js';
+
+const sentences = (n) => Array.from({ length: n }, (_, i) => String(i));
+const translate = (items) => items.map((s, i) => i + 1 + '. translated ' + s).join('\n');
+const options = { failed: 'error', signal: new AbortController().signal, publish: () => {} };
+
+for (const n of [0, 1, 30, 31, 200, 500])
+    test('batch order ' + n, async () => {
+        let active = 0,
+            peak = 0,
+            calls = 0;
+        const result = await runBatches({
+            ...options,
+            sentences: sentences(n),
+            request: async (items, send) => {
+                calls++;
+                peak = Math.max(peak, ++active);
+                await new Promise((r) => setTimeout(r, items[0] === '0' ? 5 : 1));
+                send(translate(items));
+                active--;
+            },
+        });
+        assert.equal(calls, n === 0 ? 0 : n <= 30 ? 1 : Math.ceil(n / 20));
+        assert.equal(peak, Math.min(batches(n).length, 3));
+        assert.deepEqual(
+            result.map((p) => p.dst),
+            sentences(n).map((s) => 'translated ' + s)
+        );
+    });
+
+test('error and missing rows are never cached', async () => {
+    for (const fail of [true, false]) {
+        let rows;
+        const result = await runBatches({
+            ...options,
+            sentences: sentences(31),
+            publish: (r) => (rows = r),
+            request: async (items, send) => {
+                if (items[0] === '0') {
+                    send('1. partial');
+                    if (fail) throw Error('truncated');
+                } else send(translate(items));
+            },
+        });
+        assert.equal(result, null);
+        assert.equal(rows[1].error, 'error');
+        assert.equal(rows[30].dst, 'translated 30');
+    }
+});
+
+test('cancellation stops scheduling and publishing', async () => {
+    const c = new AbortController();
+    let calls = 0,
+        updates = 0;
+    const result = await runBatches({
+        ...options,
+        sentences: sentences(500),
+        signal: c.signal,
+        publish: () => updates++,
+        request: async (_, send) => {
+            calls++;
+            c.abort();
+            send('1. ignore');
+        },
+    });
+    assert.equal(calls, 1);
+    assert.equal(updates, 1);
+    assert.equal(result, null);
+});
+
+test('merge fragments, flush final and preserve stable rows', async () => {
+    const frames = [];
+    const result = await runBatches({
+        ...options,
+        now: () => 1,
+        sentences: ['a', 'b'],
+        publish: (r) => frames.push(r),
+        request: async (_, send) => {
+            send('1. 一\n2. 二_');
+            send('1. 一\n2. 二三_');
+            send('1. 一\n2. 二三四');
+        },
+    });
+    assert.equal(frames.length, 3);
+    assert.equal(frames[0][0].dst, '');
+    assert.equal(frames.at(-1), result);
+    assert.equal(result[1].dst, '二三四');
+    assert.equal(frames[1][0], frames[2][0]);
+    assert.equal(frames[1][1].dst, '二');
+    assert.equal(markdown(result, 'target'), '一\n\n二三四');
+    assert.equal(markdown([result[0]], 'both'), '**1.** a\n\n一');
+});
+
+test('numbered stream handles corrections and CRLF', () => {
+    const parse = numberedStream(2);
+    assert.deepEqual(
+        [...parse('1、甲\r\n2) 乙_')],
+        [
+            [0, '甲'],
+            [1, '乙'],
+        ]
+    );
+    assert.deepEqual([...parse('1. 新\n3. ignore')], [[0, '新']]);
+});
+
+test('cache isolates models, targets and reasoning; LRU', () => {
+    const cache = createCache(2),
+        key = (model, effort, to) => cacheKey({ model, reasoningEffort: effort }, 'text', 'en', to);
+    const a = key('a', 'low', 'zh'),
+        b = key('b', 'low', 'zh');
+    cache.put(a, 1);
+    cache.put(b, 2);
+    assert.equal(cache.get(a), 1);
+    cache.put(key('a', 'high', 'zh'), 3);
+    assert.equal(cache.get(b), undefined);
+    assert.equal(cache.get(a), 1);
+    assert.equal(cache.get(key('a', 'low', 'fr')), undefined);
+});
+
+function response(text) {
+    return new Response(
+        new ReadableStream({
+            start(c) {
+                for (const byte of new TextEncoder().encode(text)) c.enqueue(Uint8Array.of(byte));
+                c.close();
+            },
+        })
+    );
+}
+const frame = 'data: {"choices":[{"delta":{"content":"中文"}}]}';
+test('SSE byte splits, keepalive, last line', async () => {
+    const values = [];
+    const result = await readOpenAIStream(response(': ping\r\n\n' + frame + '\n' + frame), (v) => values.push(v));
+    assert.equal(result, '中文中文');
+    assert.equal(values.at(-1), result);
+});
+test('SSE truncation and error frames', async () => {
+    for (const suffix of ['{"error":{"message":"failed"}}', '{"choices":[{"finish_reason":"length"}]}']) {
+        await assert.rejects(readOpenAIStream(response(frame + '\ndata: ' + suffix), () => {}));
+    }
+});
+
+test('1000 sentences need 50 calls but not 50 full list updates', async () => {
+    const frames = [];
+    let calls = 0;
+    const result = await runBatches({
+        ...options,
+        sentences: sentences(1000),
+        now: () => 1,
+        request: async (items, send) => {
+            calls++;
+            send(translate(items));
+        },
+        publish: (rows) => frames.push(rows),
+    });
+    assert.equal(calls, 50);
+    assert.equal(frames.length, 3);
+    assert.equal(result[999].dst, 'translated 999');
+    assert.deepEqual(result, frames.at(-1));
+});
+
+test('late OCR and detection are invalidated by the next input', async () => {
+    const queue = createSourceQueue();
+    const ocr = queue.begin();
+    const detect = queue.begin();
+    assert.equal(ocr(), false);
+    assert.equal(detect(), true);
+    let calls = 0;
+    queue.delay(() => calls++, 1);
+    assert.equal(detect(), false);
+    queue.begin();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(calls, 0);
+});
+
+test('incremental text preserves earlier input and joins PDF line breaks', () => {
+    assert.equal(selectionText('multi-\r\nline text', 'Original.', true, true), 'Original. multiline text');
+    assert.equal(selectionText(' new\ntext ', 'Original.', false, false), 'new\ntext');
+});
+
+test('a sentence group only refreshes for its own rows, selection or rendering props', () => {
+    const group = { start: 20, rows: [{ src: 'a' }, { src: 'b' }], selected: new Set([20]), appFontSize: 16,
+        isLoading: true, toggleSelect: () => {} };
+    const same = (changes) => sameSentenceGroup(group, { ...group, ...changes });
+    assert.equal(same({ rows: [...group.rows], selected: new Set([0, 20, 40]) }), true);
+    assert.equal(same({ selected: new Set([21]) }), false);
+    assert.equal(same({ rows: [group.rows[0], { src: 'b', dst: 'B' }] }), false);
+    for (const change of [{ start: 0 }, { rows: [] }, { appFontSize: 15 }, { isLoading: false }, { toggleSelect: () => {} }])
+        assert.equal(same(change), false);
+});
+
+test('diagnostics are opt-in and omit source, settings and replies', () => {
+    const logs = [];
+    const request = { id: 7, text: 'SENSITIVE_SAMPLE', token: 'PRIVATE_TOKEN' };
+    const log = (line) => logs.push(JSON.parse(line.slice(7)));
+    assert.equal(beginTrace(request, true, log), undefined);
+    assert.equal(claimTrace(), undefined);
+    const trace = beginTrace({ ...request, trace_start: Date.now() }, true, log);
+    assert.equal(claimTrace(), undefined);
+    trace.mark('detect');
+    trace.mark('detected');
+    assert.equal(claimTrace(), trace);
+    assert.equal(claimTrace(), undefined);
+    const rows = [{ dst: 'SENSITIVE_REPLY' }];
+    trace.mark('model');
+    trace.mark('reply');
+    trace.observe(rows);
+    trace.finish('complete');
+    trace.finish('incomplete');
+    traceCommit(rows);
+    traceCommit(rows);
+    assert.deepEqual(logs.map(({ id, stage }) => [id, stage]), [[7, 'complete'], [7, 'commit']]);
+    assert.doesNotMatch(JSON.stringify(logs), /SENSITIVE|PRIVATE/);
+    assert.ok(logs[0].detect <= logs[0].detected && logs[0].model <= logs[0].reply);
+});
+
+test('new input supersedes the old trace without attributing a late completion to it', () => {
+    const logs = [];
+    const begin = (id) => beginTrace({ id, trace_start: Date.now() }, false,
+        (line) => logs.push(JSON.parse(line.slice(7))));
+    const old = begin(1);
+    const current = begin(2);
+    old.finish('complete');
+    current.mark('detected');
+    assert.equal(claimTrace(), current);
+    current.finish('cached');
+    assert.deepEqual(logs.map(({ id, stage }) => [id, stage]), [[1, 'superseded'], [2, 'cached']]);
+});

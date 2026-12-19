@@ -1,6 +1,6 @@
 name: Release
 
-# 打 v* 标签时自动构建 Windows x64 + macOS（Apple Silicon / Intel），
+# 打 v* 标签时自动构建 Windows x64，
 # 发布安装包，并把 update.json 更新到 updater 标签的 release 里。
 # 自动更新链路：程序启动 → 读 updater 标签的 update.json → 比对版本 → 下载对应平台包 → 用内置公钥验签。
 
@@ -16,11 +16,11 @@ on:
                 type: string
 
 permissions:
-    contents: write
+    contents: read
 
 # 同一时间只跑一个发布，避免两个版本交错时旧包覆盖新包的更新清单
 concurrency:
-    group: release-${{ github.ref_name }}
+    group: release-windows
     cancel-in-progress: false
 
 env:
@@ -36,11 +36,11 @@ jobs:
               id: ver
               shell: pwsh
               run: |
-                  if ('${{ github.event_name }}' -eq 'workflow_dispatch') {
-                    $v = '${{ github.event.inputs.version }}'
-                  } else {
-                    $v = '${{ github.ref_name }}' -replace '^v', ''
+                  $v = $env:GITHUB_REF_NAME -replace '^v', ''
+                  if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+                      $v = (Get-Content $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json).inputs.version
                   }
+                  if ($v -notmatch '^\d+\.\d+\.\d+$') { throw '版本格式应为 x.y.z' }
                   "version=$v" >> $env:GITHUB_OUTPUT
                   Write-Host "版本: $v"
 
@@ -48,14 +48,14 @@ jobs:
               shell: pwsh
               run: |
                   $v = '${{ steps.ver.outputs.version }}'
-                  node -e "const fs=require('fs');const set=(p,f)=>{const o=JSON.parse(fs.readFileSync(p,'utf8'));f(o);fs.writeFileSync(p,JSON.stringify(o,null,4)+'\n');};set('package.json',o=>o.version=process.argv[1]);set('src-tauri/tauri.conf.json',o=>o.package.version=process.argv[1]);set('src-tauri/tauri.release.conf.json',o=>o.package.version=process.argv[1]);" $v
+                  node -e "const fs=require('fs');const set=(p,f)=>{const o=JSON.parse(fs.readFileSync(p,'utf8'));f(o);fs.writeFileSync(p,JSON.stringify(o,null,4)+'\n');};set('package.json',o=>o.version=process.argv[1]);set('src-tauri/tauri.conf.json',o=>o.version=process.argv[1]);" $v
                   $cargo = Get-Content src-tauri/Cargo.toml -Raw
-                  $cargo = $cargo -replace 'version = "0.0.0"', "version = `"$v`""
+                  $cargo = $cargo -replace '(?m)^version = "[^"]+"', "version = `"$v`""
                   Set-Content src-tauri/Cargo.toml $cargo -NoNewline
 
             - uses: actions/setup-node@v4
               with:
-                  node-version: 20
+                  node-version-file: .node-version
 
             - uses: dtolnay/rust-toolchain@stable
 
@@ -64,17 +64,23 @@ jobs:
                   version: 9
 
             - name: 安装依赖
-              run: pnpm install
+              run: pnpm install --frozen-lockfile
+
+            - name: 前端与原生单元测试
+              run: |
+                  pnpm test
+                  if ($LASTEXITCODE) { exit $LASTEXITCODE }
+                  cargo test --manifest-path src-tauri/Cargo.toml
 
             - name: 构建（含 updater 包与签名）
               shell: pwsh
               env:
                   # build 认的是私钥文件内容（base64），不是路径；密码空串要显式给，
                   # 否则会去等交互输入而挂住（本机实测）
-                  TAURI_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
-                  TAURI_KEY_PASSWORD: ''
-              # --bundles 显式覆盖配置里的 targets：Windows 用 nsis 打底，再出 updater 包
-              run: pnpm tauri build --config src-tauri/tauri.release.conf.json --target x86_64-pc-windows-msvc --bundles nsis,updater
+                  TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
+                  TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+              # v1Compatible 会同时生成旧客户端识别的 NSIS 更新包。
+              run: pnpm tauri build --config src-tauri/tauri.release.conf.json --target x86_64-pc-windows-msvc --bundles nsis
 
             - name: 重命名产物并生成更新片段
               shell: pwsh
@@ -89,6 +95,7 @@ jobs:
                   $newZip = "pot-study_${v}_x64-setup.nsis.zip"
                   Copy-Item $zip.FullName "out/$newZip"
                   Copy-Item "$($zip.FullName).sig" "out/$newZip.sig"
+                  if (-not $exe) { throw "缺少 Windows 安装包" }
                   if ($exe) { Copy-Item $exe.FullName "out/pot-study_${v}_x64-setup.exe" }
                   node updater/gen-fragment.mjs windows-x86_64 "out/$newZip.sig" $newZip $v $env:REPO out/windows.fragment.json
                   Get-ChildItem out | Select-Object Name, Length
@@ -99,125 +106,18 @@ jobs:
                   path: out/*
                   if-no-files-found: error
 
-    build-macos:
-        strategy:
-            fail-fast: false
-            matrix:
-                include:
-                    - target: aarch64-apple-darwin
-                      key: darwin-aarch64
-                      arch: aarch64
-                      # 用具体的 macos-15 而不是 macos-latest：后者机器池紧张，
-                      # 3.1.1 发版时排队 15 分钟没分到机器被取消。
-                      # 注意 macos-14 已不在 GitHub 支持的标签表里，
-                      # 2026-11 发 3.2.0 时它直接报「configuration not supported」秒失败
-                      runner: macos-15
-                    - target: x86_64-apple-darwin
-                      key: darwin-x86_64
-                      arch: x64
-                      runner: macos-15-intel
-        runs-on: ${{ matrix.runner }}
-        steps:
-            - uses: actions/checkout@v4
-
-            - name: 解析版本号
-              id: ver
-              run: |
-                  if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-                    V="${{ github.event.inputs.version }}"
-                  else
-                    V="${GITHUB_REF_NAME#v}"
-                  fi
-                  echo "version=$V" >> "$GITHUB_OUTPUT"
-                  echo "版本: $V"
-
-            - name: 同步版本号到配置
-              run: |
-                  V="${{ steps.ver.outputs.version }}"
-                  node -e "const fs=require('fs');const set=(p,f)=>{const o=JSON.parse(fs.readFileSync(p,'utf8'));f(o);fs.writeFileSync(p,JSON.stringify(o,null,4)+'\n');};set('package.json',o=>o.version=process.argv[1]);set('src-tauri/tauri.conf.json',o=>o.package.version=process.argv[1]);set('src-tauri/tauri.release.conf.json',o=>o.package.version=process.argv[1]);" "$V"
-                  sed -i '' 's/version = "0.0.0"/version = "'"$V"'"/' src-tauri/Cargo.toml
-
-            - uses: actions/setup-node@v4
-              with:
-                  node-version: 20
-
-            - uses: dtolnay/rust-toolchain@stable
-              with:
-                  targets: ${{ matrix.target }}
-
-            - uses: pnpm/action-setup@v4
-              with:
-                  version: 9
-
-            - name: 安装依赖
-              run: pnpm install
-
-            - name: 构建并签名 macOS 应用与更新包
-              shell: bash
-              env:
-                  TAURI_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
-                  TAURI_KEY_PASSWORD: ''
-                  # shortcut: 临时签名仍需首次手动放行，有 Developer ID 证书后接入签名和公证。
-                  APPLE_SIGNING_IDENTITY: '-'
-              run: |
-                  # OCR 程序作为资源打包，Tauri 不会自动为它们签名。
-                  for helper in src-tauri/resources/ocr-*-apple-darwin; do
-                    codesign --force --sign - "$helper"
-                  done
-                  # Tauri 先签完整 .app，再生成 dmg 和带更新签名的 .app.tar.gz。
-                  pnpm tauri build --config src-tauri/tauri.release.conf.json --target ${{ matrix.target }} --bundles app,dmg,updater
-
-            - name: 校验应用、安装包和更新包的代码签名
-              shell: bash
-              run: |
-                  BASE="src-tauri/target/${{ matrix.target }}/release/bundle"
-                  APP="$BASE/macos/Pot Study.app"
-                  codesign --verify --deep --strict --verbose=2 "$APP"
-                  for helper in "$APP"/Contents/Resources/resources/ocr-*-apple-darwin; do
-                    codesign --verify --strict --verbose=2 "$helper"
-                  done
-
-                  CHECK_DIR=$(mktemp -d)
-                  tar -xzf "$BASE/macos/Pot Study.app.tar.gz" -C "$CHECK_DIR"
-                  codesign --verify --deep --strict --verbose=2 "$CHECK_DIR/Pot Study.app"
-
-                  trap 'hdiutil detach "$CHECK_DIR/dmg" >/dev/null 2>&1 || true' EXIT
-                  hdiutil attach "$BASE/dmg/Pot Study_${{ steps.ver.outputs.version }}_${{ matrix.arch }}.dmg" \
-                    -mountpoint "$CHECK_DIR/dmg" -readonly -nobrowse
-                  codesign --verify --deep --strict --verbose=2 "$CHECK_DIR/dmg/Pot Study.app"
-
-            - name: 重命名产物并生成更新片段
-              run: |
-                  V="${{ steps.ver.outputs.version }}"
-                  BASE="src-tauri/target/${{ matrix.target }}/release/bundle"
-                  mkdir -p out
-                  TARGZ=$(find "$BASE/macos" -name '*.app.tar.gz' | head -n 1)
-                  if [ -z "$TARGZ" ]; then echo "找不到 .app.tar.gz"; exit 1; fi
-                  if [ ! -f "$TARGZ.sig" ]; then echo "没有生成 .sig，签名没生效"; exit 1; fi
-                  NEW="pot-study_${V}_${{ matrix.arch }}.app.tar.gz"
-                  cp "$TARGZ" "out/$NEW"
-                  cp "$TARGZ.sig" "out/$NEW.sig"
-                  DMG=$(find "$BASE/dmg" -name '*.dmg' | head -n 1 || true)
-                  if [ -n "$DMG" ]; then cp "$DMG" "out/pot-study_${V}_${{ matrix.arch }}.dmg"; fi
-                  node updater/gen-fragment.mjs ${{ matrix.key }} "out/$NEW.sig" "$NEW" "$V" "$REPO" "out/${{ matrix.key }}.fragment.json"
-                  ls -la out
-
-            - uses: actions/upload-artifact@v4
-              with:
-                  name: mac-${{ matrix.arch }}
-                  path: out/*
-                  if-no-files-found: error
-
     publish:
-        needs: [build-windows, build-macos]
+        needs: build-windows
+        permissions:
+            contents: write
         runs-on: ubuntu-latest
-        if: startsWith(github.ref, 'refs/tags/')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         steps:
             - uses: actions/checkout@v4
 
             - uses: actions/setup-node@v4
               with:
-                  node-version: 20
+                  node-version-file: .node-version
 
             - name: 解析版本号
               id: ver
@@ -233,6 +133,7 @@ jobs:
               run: |
                   mkdir -p fragments
                   cp dist/*.fragment.json fragments/ 2>/dev/null || true
+                  test -s fragments/windows.fragment.json
                   node updater/merge-fragments.mjs fragments "${{ steps.ver.outputs.version }}" update.json CHANGELOG
                   echo "--- update.json ---"
                   cat update.json
@@ -253,8 +154,6 @@ jobs:
                   files: |
                       dist/pot-study_*setup.exe
                       dist/pot-study_*.nsis.zip
-                      dist/pot-study_*.dmg
-                      dist/pot-study_*.app.tar.gz
 
             - name: 更新 updater 清单
               uses: softprops/action-gh-release@v2

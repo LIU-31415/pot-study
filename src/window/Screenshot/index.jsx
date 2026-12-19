@@ -1,11 +1,12 @@
+import { cropBounds } from '../../features/translate/crop';
 import React, { useEffect, useState, useRef } from 'react';
 import { appCacheDir, join } from '@tauri-apps/api/path';
 import { currentMonitor } from '@tauri-apps/api/window';
-import { convertFileSrc } from '@tauri-apps/api/tauri';
-import { appWindow } from '@tauri-apps/api/window';
-import { emit } from '@tauri-apps/api/event';
-import { warn } from 'tauri-plugin-log-api';
-import { invoke } from '@tauri-apps/api';
+import { convertFileSrc } from '@tauri-apps/api/core';
+import { appWindow } from '../../infrastructure/window';
+import { emitTo } from '@tauri-apps/api/event';
+import { warn } from '@tauri-apps/plugin-log';
+import { invoke } from '@tauri-apps/api/core';
 
 export default function Screenshot() {
     const [imgurl, setImgurl] = useState('');
@@ -19,15 +20,16 @@ export default function Screenshot() {
     const imgRef = useRef();
 
     useEffect(() => {
-        currentMonitor().then((monitor) => {
-            const position = monitor.position;
-            invoke('screenshot', { x: position.x, y: position.y }).then(() => {
-                appCacheDir().then((appCacheDirPath) => {
-                    join(appCacheDirPath, 'pot_screenshot.png').then((filePath) => {
-                        setImgurl(convertFileSrc(filePath));
-                    });
-                });
-            });
+        async function capture() {
+            const monitor = await currentMonitor();
+            if (!monitor) throw Error('No display');
+            const { x, y } = monitor.position;
+            await invoke('screenshot', { x, y });
+            setImgurl(convertFileSrc(await join(await appCacheDir(), 'pot_screenshot.png')));
+        }
+        capture().catch(() => {
+            warn('Screen capture failed');
+            appWindow.close();
         });
     }, []);
 
@@ -35,8 +37,9 @@ export default function Screenshot() {
         <>
             <img
                 ref={imgRef}
-                className='fixed top-0 left-0 w-full select-none'
-                src={imgurl}
+                className='fixed top-0 left-0 w-full h-full select-none'
+                src={imgurl || undefined}
+                onError={() => appWindow.close()}
                 draggable={false}
                 onLoad={() => {
                     if (imgurl !== '' && imgRef.current.complete) {
@@ -51,8 +54,8 @@ export default function Screenshot() {
                 style={{
                     top: Math.min(mouseDownY, mouseMoveY),
                     left: Math.min(mouseDownX, mouseMoveX),
-                    bottom: screen.height - Math.max(mouseDownY, mouseMoveY),
-                    right: screen.width - Math.max(mouseDownX, mouseMoveX),
+                    height: Math.abs(mouseDownY - mouseMoveY),
+                    width: Math.abs(mouseDownX - mouseMoveX),
                 }}
             />
             <div
@@ -74,24 +77,20 @@ export default function Screenshot() {
                     }
                 }}
                 onMouseUp={async (e) => {
+                    if (!isDown || e.button !== 0) return;
+                    const image = imgRef.current;
+                    const crop = cropBounds(mouseDownX, mouseDownY, e.clientX, e.clientY,
+                        image.getBoundingClientRect(), image.naturalWidth, image.naturalHeight);
                     appWindow.hide();
                     setIsDown(false);
                     setIsMoved(false);
-                    const imgWidth = imgRef.current.naturalWidth;
-                    const dpi = imgWidth / screen.width;
-                    const left = Math.floor(Math.min(mouseDownX, e.clientX) * dpi);
-                    const top = Math.floor(Math.min(mouseDownY, e.clientY) * dpi);
-                    const right = Math.floor(Math.max(mouseDownX, e.clientX) * dpi);
-                    const bottom = Math.floor(Math.max(mouseDownY, e.clientY) * dpi);
-                    const width = right - left;
-                    const height = bottom - top;
-                    if (width <= 0 || height <= 0) {
+                    if (!crop) {
                         warn('Screenshot area is too small');
                         await appWindow.close();
                     } else {
                         try {
-                            await invoke('cut_image', { left, top, width, height });
-                            await emit('success');
+                            await invoke('cut_image', crop);
+                            await emitTo('screenshot', 'success');
                         } catch (e) {
                             // 裁剪失败就不发 success，避免后续拿上一张缓存图去识别
                             warn(`cut_image failed: ${e}`);

@@ -1,3 +1,4 @@
+import { appWindow } from '../infrastructure/window';
 import { useCallback, useEffect, useRef } from 'react';
 import { listen, emit } from '@tauri-apps/api/event';
 import { useGetState } from './useGetState';
@@ -37,17 +38,17 @@ export const useConfig = (key, defaultValue, options = {}) => {
     const flushRef = useRef(() => {});
 
     // 同步到Store (State -> Store)
-    const writeStore = useCallback((v) => {
+    const writeStore = useCallback(async (v) => {
         store.set(key, v);
+        await store.save();
         let eventKey = key.replaceAll('.', '_').replaceAll('@', ':');
-        // 组件卸载时还会 flush 一次，那会儿窗口可能在销毁，广播失败不能影响落盘
+        // 广播只传变更通知。订阅者通过各自窗口的读取权限获取新值。
         try {
-            emit(`${eventKey}_changed`, v)?.catch?.(() => {});
+            emit(`${eventKey}_changed`, null)?.catch?.(() => {});
         } catch {
             // ignore
         }
-        return store.save();
-    }, []);
+    }, [key]);
 
     // 把还没落盘的值立刻写掉，返回保存 Promise
     flushRef.current = () => {
@@ -87,7 +88,8 @@ export const useConfig = (key, defaultValue, options = {}) => {
             store.get(key).then((v) => {
                 if (v === null) {
                     setPropertyState(defaultValue);
-                    store.set(key, defaultValue);
+                    if (['screenshot', 'updater'].includes(appWindow.label)) return;
+                    store.default(key, defaultValue);
                     store.save();
                 } else {
                     setPropertyState(v);
@@ -134,8 +136,6 @@ export const useConfig = (key, defaultValue, options = {}) => {
 };
 
 export const deleteKey = (key) => {
-    if (store.has(key)) {
-        store.delete(key);
-        store.save();
-    }
+    store.delete(key);
+    return store.save();
 };

@@ -1,14 +1,12 @@
+import { loadPlugins } from '../../../../infrastructure/plugins';
 import { Modal, ModalContent, ModalHeader, ModalBody, ModalFooter, useDisclosure } from '@nextui-org/react';
 import { Table, TableHeader, TableColumn, TableBody, TableRow, TableCell } from '@nextui-org/react';
-import { readDir, BaseDirectory, readTextFile, exists } from '@tauri-apps/api/fs';
 import { Textarea, Button } from '@nextui-org/react';
-import { appConfigDir, join } from '@tauri-apps/api/path';
-import { convertFileSrc } from '@tauri-apps/api/tauri';
 import React, { useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
 import { Pagination } from '@nextui-org/react';
 import { useTranslation } from 'react-i18next';
-import Database from 'tauri-plugin-sql-api';
+import { invoke } from '@tauri-apps/api/core';
 
 import * as builtinCollectionServices from '../../../../services/collection';
 import { invoke_plugin } from '../../../../utils/invoke_plugin';
@@ -35,49 +33,45 @@ export default function History() {
     const [items, setItems] = useState([]);
     const toastStyle = useToastStyle();
     const { t } = useTranslation();
+    const [revision, setRevision] = useState(0);
     useEffect(() => {
-        init();
         loadPluginList();
     }, []);
 
+    const reportError = (error) => toast.error(String(error), { style: toastStyle });
     useEffect(() => {
-        getData();
-    }, [total, page]);
+        let live = true;
+        invoke('history_page', { number: page }).then(
+            (data) => {
+                if (!live) return;
+                setTotal(data.total);
+                setItems(data.items);
+            },
+            (error) => {
+                if (live) reportError(error);
+            }
+        );
+        return () => {
+            live = false;
+        };
+    }, [page, revision]);
 
-    const init = async () => {
-        const db = await Database.load('sqlite:history.db');
-        const result = await db.select('SELECT COUNT(*) FROM history');
-        if (result[0] && result[0]['COUNT(*)']) {
-            setTotal(result[0]['COUNT(*)']);
+    const clearData = async () => {
+        try {
+            await invoke('history_clear');
+            setItems([]);
+            setSelectItem(null);
+            setTotal(0);
+            setPage(1);
+            setRevision((n) => n + 1);
+        } catch (error) {
+            reportError(error);
         }
     };
-    const getData = async () => {
-        const db = await Database.load('sqlite:history.db');
-        let result = await db.select('SELECT * FROM history ORDER BY id DESC LIMIT 20 OFFSET $1', [20 * (page - 1)]);
-        setItems(result);
-    };
-
-    const getSelectedData = async (id) => {
-        const db = await Database.load('sqlite:history.db');
-        let result = await db.select('SELECT * FROM history WHERE id=$1', [id]);
-        setSelectItem(result[0]);
-    };
-    const clearData = async () => {
-        const db = await Database.load('sqlite:history.db');
-        await db.execute('DROP TABLE history');
-        await db.execute('VACUUM');
-        setItems([]);
-        setTotal(0);
-        setPage(1);
-    };
     const updateData = async () => {
-        const db = await Database.load('sqlite:history.db');
-        await db.execute('UPDATE history SET text=$1, result=$2 WHERE id=$3', [
-            selectedItem.text,
-            selectedItem.result,
-            selectedItem.id,
-        ]);
-        await getData();
+        const { id, text, result } = selectedItem;
+        await invoke('history_edit', { id, text, result });
+        setRevision((n) => n + 1);
     };
 
     const formatDate = (date) => {
@@ -92,32 +86,7 @@ export default function History() {
         const second = padTo2Digits(date.getSeconds());
         return `${year}/${month}/${day} ${hour}:${minute}:${second}`;
     };
-    const loadPluginList = async () => {
-        const serviceTypeList = ['translate', 'collection'];
-        let temp = {};
-        for (const serviceType of serviceTypeList) {
-            temp[serviceType] = {};
-            if (await exists(`plugins/${serviceType}`, { dir: BaseDirectory.AppConfig })) {
-                const plugins = await readDir(`plugins/${serviceType}`, { dir: BaseDirectory.AppConfig });
-                for (const plugin of plugins) {
-                    const infoStr = await readTextFile(`plugins/${serviceType}/${plugin.name}/info.json`, {
-                        dir: BaseDirectory.AppConfig,
-                    });
-                    let pluginInfo = JSON.parse(infoStr);
-                    if ('icon' in pluginInfo) {
-                        const appConfigDirPath = await appConfigDir();
-                        const iconPath = await join(
-                            appConfigDirPath,
-                            `/plugins/${serviceType}/${plugin.name}/${pluginInfo.icon}`
-                        );
-                        pluginInfo.icon = convertFileSrc(iconPath);
-                    }
-                    temp[serviceType][plugin.name] = pluginInfo;
-                }
-            }
-        }
-        setPluginList({ ...temp });
-    };
+    const loadPluginList = async () => setPluginList(await loadPlugins());
 
     return (
         pluginList !== null && (
@@ -135,7 +104,9 @@ export default function History() {
                         td: 'px-0',
                     }}
                     onRowAction={(id) => {
-                        getSelectedData(id);
+                        const item = items.find((row) => row.id === Number(id));
+                        if (!item) return;
+                        setSelectItem({ ...item });
                         onOpen();
                     }}
                 >
@@ -214,7 +185,7 @@ export default function History() {
                     <Pagination
                         showControls
                         isCompact
-                        total={Math.ceil(total / 20)}
+                        total={Math.max(1, Math.ceil(total / 20))}
                         page={page}
                         onChange={setPage}
                     />
@@ -274,8 +245,12 @@ export default function History() {
                                         <Button
                                             color='primary'
                                             onPress={async () => {
-                                                await updateData();
-                                                onClose();
+                                                try {
+                                                    await updateData();
+                                                    onClose();
+                                                } catch (error) {
+                                                    reportError(error);
+                                                }
                                             }}
                                         >
                                             {t('common.save')}

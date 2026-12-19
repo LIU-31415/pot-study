@@ -38,14 +38,7 @@ function newId() {
 const ADD_SERVICE_KEY = '__add_service__';
 const ADD_LOCAL_KEY = '__add_local__';
 
-// 模型名去掉供应商前缀：agi-tongji-edu/GLM-5.3-Flash → GLM-5.3-Flash
-function shortModel(m) {
-    return (
-        String(m ?? '')
-            .split('/')
-            .pop() || ''
-    );
-}
+import { shortModel } from '../../../../features/study/engine';
 
 export default function Study() {
     const { t } = useTranslation();

@@ -1,8 +1,28 @@
 use crate::config::{get_i64, set};
 use crate::window::*;
-use log::{info, warn};
-use std::thread;
-use tauri::api::notification;
+use log::warn;
+use std::{io::Read, thread};
+const MAX_BODY: u64 = 1024 * 1024;
+
+fn allowed(request: &Request, token: &str, port: i64) -> bool {
+    let header = |name: &'static str| {
+        request
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv(name))
+            .map(|h| h.value.as_str())
+    };
+    let host = header("Host").unwrap_or_default();
+    let auth = header("Authorization").unwrap_or_default();
+    let trusted = !token.is_empty() && auth == format!("Bearer {token}");
+    (host == format!("127.0.0.1:{port}") || host.eq_ignore_ascii_case(&format!("localhost:{port}")))
+        && (trusted
+            || (token.is_empty()
+                && header("Origin").is_none()
+                && header("Sec-Fetch-Site").is_none()))
+}
+
+use tauri_plugin_notification::NotificationExt;
 use tiny_http::{Request, Response, Server};
 
 use crate::APP;
@@ -15,17 +35,15 @@ pub fn start_server() {
             60828
         }
     };
-    // 通知要带上本应用的 identifier，否则 Windows 找不到对应的
-    // AppUserModelID，提示会被静默丢弃。这里原来写的是 com.pot-spp.com。
-    let identifier = APP
-        .get()
-        .map(|a| a.config().tauri.bundle.identifier.clone())
-        .unwrap_or_else(|| "com.lzc.pot-study".to_string());
     thread::spawn(move || {
         let server = match Server::http(format!("127.0.0.1:{port}")) {
             Ok(v) => v,
             Err(e) => {
-                let _ = notification::Notification::new(&identifier)
+                let _ = APP
+                    .get()
+                    .unwrap()
+                    .notification()
+                    .builder()
                     .title("Server start failed")
                     .body("Please Change Server Port and restart the application")
                     .show();
@@ -34,7 +52,19 @@ pub fn start_server() {
             }
         };
         for request in server.incoming_requests() {
-            http_handle(request);
+            let token = crate::config::get_str("server_token").unwrap_or_default();
+            if !allowed(&request, &token, port) {
+                let _ = request.respond(Response::empty(403));
+            } else if !matches!(
+                request.method(),
+                tiny_http::Method::Get | tiny_http::Method::Post
+            ) {
+                let _ = request.respond(Response::empty(405));
+            } else if request.body_length().unwrap_or_default() > MAX_BODY as usize {
+                let _ = request.respond(Response::empty(413));
+            } else {
+                http_handle(request);
+            }
         }
     });
 }
@@ -48,7 +78,7 @@ fn http_handle(request: Request) {
         Some((p, q)) => (p, q),
         None => (url.as_str(), ""),
     };
-    info!("Handle {} request", url);
+    log::debug!("Local API request");
 
     // 旧行为：url 以 "false" 结尾表示不截图，直接弹识别窗口
     let screenshot = !query
@@ -56,15 +86,15 @@ fn http_handle(request: Request) {
         .any(|kv| kv.eq_ignore_ascii_case("screenshot=false"));
 
     match path {
-        "/" | "/translate" => handle_translate(request),
+        "/" | "/translate" => handle_translate(request, false),
         "/config" => handle_config(request),
-        "/study_translate" => handle_study_translate(request),
+        "/study_translate" => handle_translate(request, true),
         "/selection_translate" => handle_selection_translate(request),
         "/input_translate" => handle_input_translate(request),
         "/ocr_recognize" => handle_ocr_recognize(request, screenshot),
         "/ocr_translate" => handle_ocr_translate(request, screenshot),
         _ => {
-            warn!("Unknown request url: {}", url);
+            warn!("Unknown local API route");
             let response = Response::from_string("not found").with_status_code(404);
             let _ = request.respond(response);
         }
@@ -76,23 +106,25 @@ fn handle_config(request: Request) {
     response_ok(request);
 }
 
-fn handle_translate(mut request: Request) {
+fn handle_translate(mut request: Request, study: bool) {
     let mut content = String::new();
-    if let Err(e) = request.as_reader().read_to_string(&mut content) {
+    if let Err(e) = request
+        .as_reader()
+        .take(MAX_BODY + 1)
+        .read_to_string(&mut content)
+    {
         bad_request(request, "read body", e);
         return;
     }
-    text_translate(content);
-    response_ok(request);
-}
-
-fn handle_study_translate(mut request: Request) {
-    let mut content = String::new();
-    if let Err(e) = request.as_reader().read_to_string(&mut content) {
-        bad_request(request, "read body", e);
+    if content.len() as u64 > MAX_BODY {
+        let _ = request.respond(Response::empty(413));
         return;
     }
-    study_translate_text(content);
+    if study {
+        study_translate_text(content)
+    } else {
+        text_translate(content)
+    }
     response_ok(request);
 }
 

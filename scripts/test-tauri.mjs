@@ -1,0 +1,142 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { Body, fetch } from '../src/infrastructure/http.js';
+
+const address = 'http://127.0.0.1:12345/translate';
+const caps = JSON.parse(readFileSync(new URL('../src-tauri/capabilities/windows.json', import.meta.url)));
+const permissions = (window) => caps.filter((cap) => cap.windows.includes(window))
+    .flatMap((cap) => cap.permissions.map((item) => item.identifier ?? item));
+
+test('desktop permissions separate settings, updating, capture and translation', () => {
+    for (const [window, role] of Object.entries({
+        config: 'manage-settings', updater: 'updater:default', screenshot: 'capture-image',
+        translate: 'translate-text', recognize: 'copy-image',
+    })) {
+        assert.deepEqual(caps.filter((cap) => cap.permissions.includes(role)).flatMap((cap) => cap.windows), [window]);
+    }
+    for (const window of ['updater', 'screenshot']) {
+        assert.ok(!permissions(window).includes('run-services'));
+        assert.ok(!permissions(window).includes('http:default'));
+    }
+});
+
+test('service URLs cover default ports and custom ports for local providers', () => {
+    const http = caps.find((cap) => cap.identifier === 'services').permissions
+        .find((permission) => permission.identifier === 'http:default');
+    const matches = (url) => http.allow.some((entry) => new URLPattern(entry.url).test(url));
+    for (const url of [address, 'http://localhost:11434/api/chat', 'https://example.org/v1', 'https://example.org:8443/v1']) {
+        assert.ok(matches(url), url);
+    }
+    assert.ok(!matches('file:///example.txt'));
+});
+
+// Exercise the installed Tauri HTTP JS plugin up to its IPC boundary, with no live account.
+async function invokeHttp(t, options, bytes = '{"ok":true}') {
+    const response = typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes;
+    let config, body, read = false;
+    t.after(() => { delete globalThis.window; });
+    globalThis.window = { __TAURI_INTERNALS__: {
+        async invoke(command, args, metadata) {
+            if (command === 'plugin:http|fetch') {
+                config = JSON.parse(decodeURIComponent(metadata.headers['client-config']));
+                body = new TextDecoder().decode(args);
+                return 1;
+            }
+            if (command === 'plugin:http|fetch_send')
+                return { url: address, headers: [], status: 200, statusText: 'OK', rid: 2 };
+            if (command === 'plugin:http|fetch_read_body') {
+                if (read) return [1];
+                read = true;
+                return [...response, 0];
+            }
+            throw Error(command);
+        },
+    } };
+    const result = await fetch(address, options);
+    return { config, body, result };
+}
+
+test('legacy JSON body and query parameters reach the HTTP plugin', async (t) => {
+    const { config, body, result } = await invokeHttp(t, {
+        method: 'POST', query: { q: '中文 & +' }, body: Body.json({ text: 'input' }),
+    });
+    assert.equal(new URL(config.url).searchParams.get('q'), '中文 & +');
+    assert.deepEqual(JSON.parse(body), { text: 'input' });
+    assert.deepEqual(result.data, { ok: true });
+});
+
+test('form text and binary audio retain the expected service formats', async (t) => {
+    const { body, result } = await invokeHttp(t, {
+        method: 'POST', body: Body.form({ query: 'a+b' }), responseType: 3,
+    }, [0, 128, 255]);
+    assert.equal(body, 'query=a%2Bb');
+    assert.deepEqual(result.data, [0, 128, 255]);
+});
+
+test('multipart OCR carries a boundary and filename, and rejects a path in place of bytes', async (t) => {
+    const { config, body, result } = await invokeHttp(t, {
+        method: 'POST', headers: { 'Content-Type': 'multipart/form-data' }, responseType: 2,
+        body: Body.form({ image: { file: [65, 66], fileName: 'example.png' } }),
+    }, 'OK');
+    assert.match(new Headers(config.headers).get('content-type'), /multipart\/form-data; boundary=/);
+    assert.match(body, /filename="example.png"/);
+    assert.equal(result.data, 'OK');
+    await assert.rejects(fetch(address, { body: Body.form({ image: { file: 'path' } }) }), /Expected file bytes/);
+});
+
+test('capture and update surfaces cannot write settings or launch plugins', () => {
+    for (const window of ['screenshot', 'updater']) {
+        const granted = permissions(window);
+        assert.ok(granted.includes('shared-settings'));
+        for (const name of ['edit-settings', 'manage-settings', 'stream-models', 'run-services', 'core:window:allow-set-always-on-top'])
+            assert.ok(!granted.includes(name));
+    }
+    assert.ok(permissions('recognize').includes('copy-image'));
+});
+
+import { cropBounds } from '../src/features/translate/crop.js';
+
+test('fractional scaling and reversed drags use screenshot pixel bounds', () => {
+    const rect = { left: 0, top: 0, width: 1707, height: 1067 };
+    assert.deepEqual(cropBounds(1707, 1067, 0, 0, rect, 2560, 1600),
+        { left: 0, top: 0, width: 2560, height: 1600 });
+    assert.deepEqual(cropBounds(1708, 1069, 1706, 1066, rect, 2560, 1600),
+        { left: 2558, top: 1598, width: 2, height: 2 });
+    assert.equal(cropBounds(1, 2, 1, 3, rect, 2560, 1600), null);
+});
+
+test('screen-local selection is independent of monitor origin and scale', () => {
+    const rect = { left: 0, top: 0, width: 1280, height: 720 };
+    for (const scale of [1, 1.25, 1.5, 2]) {
+        assert.deepEqual(cropBounds(32, 24, 96, 56, rect, 1280 * scale, 720 * scale),
+            { left: 32 * scale, top: 24 * scale, width: 64 * scale, height: 32 * scale });
+    }
+});
+
+test('audio is lazy and a late end event cannot disconnect the next playback', async (t) => {
+    const sources = [];
+    let count = 0;
+    globalThis.window = {
+        AudioContext: class {
+            constructor() { count++; }
+            async decodeAudioData(data) { return data; }
+            createBufferSource() {
+                const item = { connect() {}, start() {}, stop() {}, disconnect() { this.closed = true; } };
+                sources.push(item);
+                return item;
+            }
+        },
+    };
+    t.after(() => { delete globalThis.window; });
+    const { playOrStop } = await import('../src/infrastructure/voice.js');
+    assert.equal(count, 0);
+    await playOrStop([1]);
+    await playOrStop([1]);
+    await playOrStop([2]);
+    sources[0].onended();
+    assert.equal(count, 1);
+    assert.equal(sources[0].closed, true);
+    assert.equal(sources[1].closed, undefined);
+    sources[1].onended();
+});

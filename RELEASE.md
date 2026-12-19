@@ -8,10 +8,10 @@
 | --- | --- |
 | 仓库 | `github.com/LIU-31415/pot-study`，主分支 `master` |
 | 签名私钥 | `C:\Users\LIU\.tauri\pot-study.key` |
-| 公钥 | 写在 `src-tauri/tauri.conf.json` 的 `tauri.updater.pubkey` |
-| GitHub Secret | `TAURI_PRIVATE_KEY`（私钥文件内容） |
+| 公钥 | 写在 `src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey` |
+| GitHub Secret | `TAURI_PRIVATE_KEY`（CI 将其传入 `TAURI_SIGNING_PRIVATE_KEY`） |
 | 本机安装 | `C:\Program Files\Pot Study` |
-| 配置文件 | `%APPDATA%\com.pot-app.desktop\config.json` |
+| 配置文件 | `%APPDATA%\com.lzc.pot-study\config.json` |
 | CI 流程 | `.github/workflows/release.yml` |
 
 **私钥只有这一份，丢了就再也发不出更新**，所有装了旧版的人只能手动重装。务必在网盘或密码管理器留备份。
@@ -20,13 +20,29 @@
 
 改代码 → 本地看效果 → 提交。
 
-本地调试用开发模式（热重载，改完界面立刻变）：
+本地调试使用隔离配置。使用 Node.js 24 和 pnpm 9，先退出正在运行的预览版，再在仓库根目录执行以下命令。
 
-```
-node node_modules\@tauri-apps\cli\tauri.js dev
+```powershell
+pnpm install --frozen-lockfile
+pnpm dev:preview
 ```
 
-本机没装 `pnpm` 命令，所以直接调 `node_modules` 里的 CLI，不要写 `pnpm tauri dev`。
+预览版使用 `%APPDATA%\com.lzc.pot-study.preview330d8`，会跳过自动更新。请单独设置端口和热键，避免与正式版冲突。直接执行 `tauri dev` 会读取正式配置并迁移旧凭据。
+
+### Windows 翻译窗口与内存
+
+- 在常规设置中选择关窗后立即释放、保留 10 秒（默认）或 30 秒。保留期间，程序取消该窗口的模型请求、清空原文快照，并在隐藏的 WebView2 中重新加载空白页。再次翻译会使之前的释放计时失效。闲置到期后销毁窗口，再等一秒卸载本地语言模型。设置页等其他窗口仍会占用自己的资源。
+- 启动预热仍默认关闭。开启短句预热时（默认开启），本地检测识别出至少含 120 个英文字母的英文段落后，延迟 400 毫秒在后台加载短文本模型，每个窗口至多一次。首段判定仍使用原文。只阅读长英文时可关闭这一项以减少内存开销。
+- 回归时比较相同文本、相同本地服务下三档的重开耗时、保留期和释放后的进程树私有内存。覆盖关窗中断流式请求、重载中立刻翻译、旧计时到期后窗口仍可用、空白页无自动重发以及到期后冷启动。
+
+### Windows 学习模式诊断
+
+在预览版完全退出后，临时设置当前进程的 `POT_STUDY_DIAGNOSTICS=1` 再启动。默认关闭。只在合成文本测试期间开启，结束后退出预览版并移除该环境变量。日志目录为 `%LOCALAPPDATA%\com.lzc.pot-study.preview330d8\logs`。
+
+- 按 `[diag]` 和进程内请求编号 `id` 查看阶段。原生端从 `dispatch` 到 `sent` 的 `elapsed_us` 包括窗口准备和发送事件，单位为微秒。首次挂载也可通过快照接收同一编号。
+- 前端 `received` 为原生派发到前端接收的近似毫秒数，使用系统时钟。其余前端阶段用单调时钟，以接收时刻为零点，单位为毫秒。`detect` 到 `detected` 是语言检测，`model` 到 `reply` 是首批模型调用到首次流式回调。首次含结果的 React 更新以 `commit` 记录，完成以 `complete` 记录。两者可能先后互换。
+- `boot` 字段以页面导航起点计时。预热、插件和服务初始化可能并行，耗时不能直接加总。超过两秒仍在等待的请求记录一次 `pending`，不自动重试。详细分段仅覆盖通过原生派发的学习翻译。
+- 诊断仅记录编号、阶段和计时。评估默认性能时关闭诊断，避免把写日志的开销计入正式结果。
 
 改完提交：
 
@@ -88,7 +104,7 @@ git tag v3.1.1
 git push origin v3.1.1
 ```
 
-**第三步，等 CI 跑完。** 大约 15–20 分钟，四个任务：Windows x64、macOS Apple Silicon、macOS Intel、发布。
+**第三步，等待 Windows x64 测试、构建、签署更新包和发布完成。**
 
 看进度：
 
@@ -101,12 +117,12 @@ gh run view <run-id> --repo LIU-31415/pot-study
 
 跑完之后：
 
-- `releases/tag/v3.1.1` 里有各平台安装包
+- `releases/tag/v3.1.1` 里有Windows x64 安装包和更新包
 - `releases/tag/updater` 里的 `update.json` 会自动更新，客户端靠它判断有没有新版
 
 ## 四、版本号规则
 
-tag 名去掉 `v` 就是版本号，CI 会自动写进 `package.json`、`tauri.conf.json`、`tauri.release.conf.json` 和 `Cargo.toml`，不需要手动改。
+tag 名去掉 `v` 就是版本号，CI 会自动写进 `package.json`、`tauri.conf.json` 和 `Cargo.toml`，不需要手动改。
 
 **只能往上走，不要重复或倒退。** 客户端比较的是「远端版本 > 当前版本」，版本号没涨就不会提示更新。
 
@@ -119,7 +135,7 @@ tag 名去掉 `v` 就是版本号，CI 会自动写进 `package.json`、`tauri.c
 3. 更高就下载对应平台的包，用内置公钥验签
 4. 验签通过才安装
 
-`update.json` 里的三个平台键是固定的：`windows-x86_64`、`darwin-aarch64`、`darwin-x86_64`。签名必须是对应 `.sig` 文件的**内容**，不是路径。
+`update.json` 只写入 `windows-x86_64`。构建必须生成 `.nsis.zip` 和匹配的签名。
 
 因为程序装在 `Program Files`，自动更新时会弹一次 UAC 让你允许，这是正常的。
 
@@ -128,38 +144,11 @@ tag 名去掉 `v` 就是版本号，CI 会自动写进 `package.json`、`tauri.c
 这些都踩过，改 workflow 时留意：
 
 - `--config` 的路径相对**项目根**，不是相对 `src-tauri`。要写 `src-tauri/tauri.release.conf.json`。
-- **本地手动构建 release 必须带 `--features custom-protocol`。** 不加的话程序不会内嵌前端资源，运行时去找 `devPath`（`127.0.0.1:1420`），界面显示「拒绝连接」。CI 用的 `tauri build` 会自动加，只有手动 `cargo build` 时容易漏。
-- macOS 构建必须显式传 `--bundles app,dmg,updater`，不能沿用配置里的 `nsis`（那是 Windows 专用的）。
-- **不要设空的 `APPLE_*` 环境变量。** Tauri v1.6.3 会把它读成空字符串然后走进签名分支，找不到证书就失败。没证书就别设。
-- `tauri build` 认的私钥是环境变量里的**文件内容**（base64），不是路径。
+- **本地手动构建 release 必须带 `--features custom-protocol`。** 不加的话程序不会内嵌前端资源，运行时去找 `devUrl`（`127.0.0.1:1420`），界面显示「拒绝连接」。CI 用的 `tauri build` 会自动加，只有手动 `cargo build` 时容易漏。
+- Tauri 2 在 CI 使用 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。保留原有签名密钥，用 `bundle.createUpdaterArtifacts = "v1Compatible"` 生成 NSIS 更新包，详见[官方更新器文档](https://v2.tauri.app/plugin/updater/)。
 - `tauri signer sign` 反过来，只认 `-f` 指定的文件路径，而且**必须传 `-p ""`**，否则会去等交互输入密码，在非终端环境直接挂死。
 - `updater` 那个 release 要显式 `make_latest: false`，否则会抢走 Latest 标记，仓库首页显示的会是一个只含 json 的空壳。
 
-## 七、当前状态
+## 七、发布前验收
 
-**已验证**：v3.1.0 和 v3.1.1 都完整走通了——三平台构建、更新包签名、发布、update.json 生成，安装后配置保留。3.1.1 时 macOS arm64 因 `macos-latest` 排队 15 分钟没分到机器被取消，重跑成功；标签已改成 `macos-14`。
-
-**未验证**：自动更新本身还没跑过。要等下一次有实际改动的发版，在 3.1.1 上确认程序能弹出更新提示、点「更新」能下载安装并重启，整条链路才算闭环。
-
-## 八、macOS 的特殊说明
-
-**runner 标签**：Apple Silicon 用 `macos-15`，Intel 用 `macos-15-intel`。不要用 `macos-latest`——它是通用标签，机器池紧张时排队十几分钟分不到机器，3.1.1 发版时就被取消过一次。
-
-**`macos-14` 已经失效**。GitHub 当前支持的 macOS 标签只有 `macos-15` / `macos-26` / `macos-latest`（arm64）和 `macos-15-intel` / `macos-26-intel`（Intel）。3.2.0 发版时用 `macos-14` 直接报 `The configuration 'macos-14-arm64-us-default' is not supported`，2 秒就失败。改标签时先对一下官方文档的表。
-
-### 应用签名
-
-当前没有 Apple 开发者证书，CI 使用完整的 ad-hoc 临时签名，无需 Apple 开发者账号。
-
-构建顺序如下。
-
-1. 为作为资源打包的两个 OCR 程序签名。
-2. 设置 `APPLE_SIGNING_IDENTITY='-'`，由 Tauri 为主程序和整个 `.app` 签名。
-3. 由 Tauri 生成 `.dmg` 和 `.app.tar.gz`，并用现有 `TAURI_PRIVATE_KEY` 给更新归档生成 `.sig`。
-4. 使用 `codesign --verify --deep --strict` 校验 `.app`、解压后的更新包和挂载后的 DMG 内应用，同时单独校验 OCR 程序。任一步失败都会阻止该次发布。
-
-应用包完成签名后再生成安装包和更新包，后续步骤只复制产物。
-
-ad-hoc 签名提供完整性校验。当前尚未经过 Apple 公证，用户首次打开仍需允许运行，具体步骤见 `INSTALL.md`，CI 会将其附在 Release 正文后面。
-
-面向默认 Gatekeeper 设置的正式分发，需要 Apple Developer Program 账号、Developer ID Application 证书和公证凭据。取得这些材料后，可按 [Tauri v1 的签名与公证文档](https://v1.tauri.app/v1/guides/distribution/sign-macos/) 接入，完成公证并附加票据后再分发。
+从 3.2.2 的配置副本启动隔离版，检查升级、划词、截图、热键、服务凭据和历史记录。验证自动更新清单、签名、安装和重启。保留旧版本安装包与配置备份。手动触发工作流仅生成构建产物。

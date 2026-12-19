@@ -1,4 +1,4 @@
-import { fetch } from '@tauri-apps/api/http';
+import { fetch } from '../../../infrastructure/http';
 import CryptoJS from 'crypto-js';
 import { iflytek_auth } from '../iflytek';
 

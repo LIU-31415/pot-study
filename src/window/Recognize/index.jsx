@@ -1,13 +1,10 @@
-import { readDir, BaseDirectory, readTextFile, exists } from '@tauri-apps/api/fs';
-import { appConfigDir, join } from '@tauri-apps/api/path';
-import { convertFileSrc } from '@tauri-apps/api/tauri';
-import { appWindow } from '@tauri-apps/api/window';
+import { loadPlugins } from '../../infrastructure/plugins';
+import { appWindow } from '../../infrastructure/window';
 import React, { useState, useEffect } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { Button } from '@nextui-org/react';
 import { LuPin } from 'react-icons/lu';
 import { atom, useAtom } from 'jotai';
-import { warn } from 'tauri-plugin-log-api';
 
 import WindowControl from '../../components/WindowControl';
 import { store } from '../../utils/store';
@@ -58,41 +55,7 @@ export default function Recognize() {
     const [serviceInstanceList] = useConfig('recognize_service_list', ['system', 'tesseract']);
     const [serviceInstanceConfigMap, setServiceInstanceConfigMap] = useState(null);
 
-    const loadPluginList = async () => {
-        let temp = {};
-        // 单个插件坏了（缺 info.json、JSON 语法错、图标路径无效）不能拖垮整个列表：
-        // 一抛错 setPluginList 就永远不执行，识别窗口的插件下拉直接空白
-        try {
-            if (await exists(`plugins/recognize`, { dir: BaseDirectory.AppConfig })) {
-                const plugins = await readDir(`plugins/recognize`, {
-                    dir: BaseDirectory.AppConfig,
-                });
-                for (const plugin of plugins) {
-                    try {
-                        const infoStr = await readTextFile(
-                            `plugins/recognize/${plugin.name}/info.json`,
-                            { dir: BaseDirectory.AppConfig }
-                        );
-                        let pluginInfo = JSON.parse(infoStr);
-                        if ('icon' in pluginInfo) {
-                            const appConfigDirPath = await appConfigDir();
-                            const iconPath = await join(
-                                appConfigDirPath,
-                                `/plugins/recognize/${plugin.name}/${pluginInfo.icon}`
-                            );
-                            pluginInfo.icon = convertFileSrc(iconPath);
-                        }
-                        temp[plugin.name] = pluginInfo;
-                    } catch (e) {
-                        warn(`skip broken plugin recognize/${plugin.name}: ${e}`);
-                    }
-                }
-            }
-        } catch (e) {
-            warn(`scan plugin dir recognize failed: ${e}`);
-        }
-        setPluginList({ ...temp });
-    };
+    const loadPluginList = async () => setPluginList((await loadPlugins()).recognize);
     const loadServiceInstanceConfigMap = async () => {
         const config = {};
         for (const serviceInstanceKey of serviceInstanceList) {

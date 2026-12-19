@@ -1,30 +1,21 @@
-use log::info;
+use crate::APP;
+use screenshots::{Compression, Screen};
 
-#[tauri::command]
-pub fn screenshot(x: i32, y: i32) {
-    use crate::APP;
-    use dirs::cache_dir;
-    use screenshots::{Compression, Screen};
-    use std::fs;
-    info!("Screenshot screen with position: x={}, y={}", x, y);
-    let screens = Screen::all().unwrap();
-    for screen in screens {
-        let info = screen.display_info;
-        info!("Screen: {:?}", info);
-        if info.x == x && info.y == y {
-            let handle = APP.get().unwrap();
-            let mut app_cache_dir_path = cache_dir().expect("Get Cache Dir Failed");
-            app_cache_dir_path.push(&handle.config().tauri.bundle.identifier);
-            if !app_cache_dir_path.exists() {
-                // 创建目录
-                fs::create_dir_all(&app_cache_dir_path).expect("Create Cache Dir Failed");
-            }
-            app_cache_dir_path.push("pot_screenshot.png");
-
-            let image = screen.capture().unwrap();
-            let buffer = image.to_png(Compression::Fast).unwrap();
-            fs::write(app_cache_dir_path, buffer).unwrap();
-            break;
-        }
-    }
+// 只在截图成功后通知前端，查不到屏幕时不能展示上一次的缓存。
+#[tauri::command(async)]
+pub fn screenshot(x: i32, y: i32) -> Result<(), String> {
+    let screen = Screen::all()
+        .map_err(|_| "Cannot enumerate displays")?
+        .into_iter()
+        .find(|s| (s.display_info.x, s.display_info.y) == (x, y))
+        .ok_or("Display unavailable")?;
+    let dir = dirs::cache_dir()
+        .ok_or("Cache unavailable")?
+        .join(&APP.get().unwrap().config().identifier);
+    std::fs::create_dir_all(&dir).map_err(|_| "Cannot create screenshot directory")?;
+    let image = screen.capture().map_err(|_| "Screen capture failed")?;
+    let png = image
+        .to_png(Compression::Fast)
+        .map_err(|_| "Cannot encode screenshot")?;
+    std::fs::write(dir.join("pot_screenshot.png"), png).map_err(|_| "Cannot save screenshot".into())
 }

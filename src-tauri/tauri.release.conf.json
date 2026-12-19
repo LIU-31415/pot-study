@@ -1,18 +1,10 @@
 {
-    "build": {
-        "beforeBuildCommand": "pnpm build"
-    },
-    "package": {
-        "productName": "Pot Study",
-        "version": "3.1.0"
-    },
-    "tauri": {
-        "bundle": {
-            "identifier": "com.lzc.pot-study",
-            "targets": [
-                "nsis",
-                "updater"
-            ]
-        }
+    "productName": "Pot Study",
+    "identifier": "com.lzc.pot-study",
+    "bundle": {
+        "targets": [
+            "nsis"
+        ],
+        "createUpdaterArtifacts": "v1Compatible"
     }
 }

@@ -1,4 +1,3 @@
-import { enable, isEnabled, disable } from 'tauri-plugin-autostart-api';
 import { DropdownTrigger } from '@nextui-org/react';
 import React, { useState, useEffect } from 'react';
 import toast from 'react-hot-toast';
@@ -7,13 +6,13 @@ import { DropdownItem } from '@nextui-org/react';
 import { useTranslation } from 'react-i18next';
 import { CardBody } from '@nextui-org/react';
 import { Dropdown } from '@nextui-org/react';
-import { info } from 'tauri-plugin-log-api';
+import { info } from '@tauri-apps/plugin-log';
 import { Button } from '@nextui-org/react';
 import { Switch } from '@nextui-org/react';
 import 'flag-icons/css/flag-icons.min.css';
 import { Input } from '@nextui-org/react';
 import { Card } from '@nextui-org/react';
-import { invoke } from '@tauri-apps/api';
+import { invoke } from '@tauri-apps/api/core';
 import { useTheme } from 'next-themes';
 
 import { useConfig } from '../../../../hooks/useConfig';
@@ -21,12 +20,19 @@ import { LanguageFlag } from '../../../../utils/language';
 import { useToastStyle } from '../../../../hooks';
 import { osType } from '../../../../utils/env';
 
+const isEnabled = () => invoke('plugin:autostart|is_enabled');
+const enable = () => invoke('plugin:autostart|enable');
+const disable = () => invoke('plugin:autostart|disable');
 let timer = null;
 
 export default function General() {
     const [autoStart, setAutoStart] = useState(false);
     const [fontList, setFontList] = useState(null);
+    const [prewarm, setPrewarm] = useConfig('prewarm_translate', false);
+    const [reuse, setReuse] = useConfig('translate_reuse_seconds', 10);
+    const [shortEnglish, setShortEnglish] = useConfig('preload_short_english', true);
     const [checkUpdate, setCheckUpdate] = useConfig('check_update', true);
+    const [apiToken, setApiToken] = useConfig('server_token', '');
     const [serverPort, setServerPort] = useConfig('server_port', 60828);
     const [appLanguage, setAppLanguage] = useConfig('app_language', 'en');
     const [appTheme, setAppTheme] = useConfig('app_theme', 'system');
@@ -101,6 +107,46 @@ export default function General() {
                         />
                     </div>
                     <div className='config-item'>
+                        <h3>{t('config.general.prewarm_translate')}</h3>
+                        {prewarm !== null && (
+                            <Switch
+                                aria-label={t('config.general.prewarm_translate')}
+                                isSelected={prewarm}
+                                onValueChange={(v) => setPrewarm(v)}
+                            />
+                        )}
+                    </div>
+                    <div className='config-item'>
+                        <h3 className='my-auto'>{t('config.general.translate_reuse_seconds')}</h3>
+                        {reuse !== null && (
+                            <Dropdown>
+                                <DropdownTrigger>
+                                    <Button variant='bordered'>{t(`config.general.reuse_${reuse}`)}</Button>
+                                </DropdownTrigger>
+                                <DropdownMenu
+                                    aria-label={t('config.general.translate_reuse_seconds')}
+                                    onAction={(key) => setReuse(Number(key))}
+                                >
+                                    {[0, 10, 30].map((seconds) => (
+                                        <DropdownItem key={String(seconds)}>
+                                            {t(`config.general.reuse_${seconds}`)}
+                                        </DropdownItem>
+                                    ))}
+                                </DropdownMenu>
+                            </Dropdown>
+                        )}
+                    </div>
+                    <div className='config-item'>
+                        <h3>{t('config.general.preload_short_english')}</h3>
+                        {shortEnglish !== null && (
+                            <Switch
+                                aria-label={t('config.general.preload_short_english')}
+                                isSelected={shortEnglish}
+                                onValueChange={setShortEnglish}
+                            />
+                        )}
+                    </div>
+                    <div className='config-item'>
                         <h3>{t('config.general.check_update')}</h3>
                         {checkUpdate !== null && (
                             <Switch
@@ -110,6 +156,12 @@ export default function General() {
                                 }}
                             />
                         )}
+                    </div>
+                    <div className='config-item'>
+                        <h3 className='my-auto'>{t('config.general.server_token')}</h3>
+                        {apiToken !== null && <Input type="password" autoComplete="off" variant="bordered"
+                            aria-label={t('config.general.server_token')} className="max-w-[240px]"
+                            value={apiToken} onValueChange={v => setApiToken(v.trim())} />}
                     </div>
                     <div className='config-item'>
                         <h3 className='my-auto'>{t('config.general.server_port')}</h3>
