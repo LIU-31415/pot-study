@@ -183,6 +183,12 @@ test('incremental text preserves earlier input and joins PDF line breaks', () =>
     assert.equal(selectionText(' new\ntext ', 'Original.', false, false), 'new\ntext');
 });
 
+test('PDF cleanup removes only line-wrap hyphens and soft hyphens', () => {
+    assert.equal(selectionText('inter-\nface co-\nworker', '', false, true), 'interface coworker');
+    assert.equal(selectionText('state-of-the-art\nmethod', '', false, true), 'state-of-the-art method');
+    assert.equal(selectionText('micro\u00adhydrogel\r\nwas stable', '', false, true), 'microhydrogel was stable');
+});
+
 test('a sentence group only refreshes for its own rows, selection or rendering props', () => {
     const group = { start: 20, rows: [{ src: 'a' }, { src: 'b' }], selected: new Set([20]), appFontSize: 16,
         isLoading: true, toggleSelect: () => {} };

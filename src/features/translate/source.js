@@ -19,6 +19,16 @@ export function createSourceQueue() {
 }
 
 export function selectionText(text, previous, incremental, joinLines) {
-    const value = joinLines ? text.replace(/-\s+/g, '').replace(/\s+/g, ' ').trim() : text.trim();
+    const raw = String(text ?? '');
+    const value = joinLines
+        ? raw
+              // PDF line wrapping inserts a hyphen or soft hyphen inside a word.
+              // Only remove it across a line break, preserving real hyphenated words.
+              .replace(/\u00ad/g, '')
+              .replace(/([\p{L}\p{N}])-\s*\r?\n\s*(?=[\p{L}\p{N}])/gu, '$1')
+              .replace(/\r?\n+/g, ' ')
+              .replace(/[ \t\f\v]+/g, ' ')
+              .trim()
+        : raw.trim();
     return incremental && previous ? previous + ' ' + value : value;
 }
