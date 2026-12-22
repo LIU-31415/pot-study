@@ -72,12 +72,12 @@ export default function SourceArea(props) {
             syncSourceText('');
             return;
         }
+        syncSourceText(text);
         trace?.mark('detect');
         const language = await detect(text, detectEngine).catch(() => null);
         if (!live()) return;
         trace?.mark('detected');
         setDetectLanguage(language || 'failed');
-        syncSourceText(text);
     };
     const changeSourceText = (text) => {
         queue.begin();

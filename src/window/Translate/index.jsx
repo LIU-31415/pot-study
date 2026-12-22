@@ -26,6 +26,7 @@ let moveTimeout = null;
 export default function Translate() {
     const [closeOnBlur] = useConfig('translate_close_on_blur', true);
     const [alwaysOnTop] = useConfig('translate_always_on_top', false);
+    const [studyAlwaysOnTop] = useConfig('study_always_on_top', true);
     const [windowPosition] = useConfig('translate_window_position', 'mouse');
     const translateMode = useAtomValue(translateModeAtom);
     const atoms = useStore();
@@ -64,20 +65,33 @@ export default function Translate() {
     const [hideLanguage] = useConfig('hide_language', false);
     const [pined, setPined] = useState(false);
     const autoPinedRef = useRef(false);
+    const manualPinedRef = useRef(false);
+    const globalPinedRef = useRef(false);
     const prevModeRef = useRef(translateMode);
 
-    // 已置顶时不订阅原文，避免每次清空和提交都重绘整个窗口。
+    // 学习模式是否自动置顶由独立设置控制，普通翻译窗口的置顶状态不直接继承。
     useEffect(() => {
-        if (translateMode !== 'study' || pined) return;
-        const pin = () => {
-            if (atoms.get(translateModeAtom) !== 'study' || !atoms.get(sourceTextAtom)) return;
-            autoPinedRef.current = true;
-            appWindow.setAlwaysOnTop(true);
-            setPined(true);
+        if (translateMode !== 'study') return;
+        const syncPin = () => {
+            if (atoms.get(translateModeAtom) !== 'study') return;
+            if (studyAlwaysOnTop && atoms.get(sourceTextAtom)) {
+                if (!pined) {
+                    autoPinedRef.current = true;
+                    appWindow.setAlwaysOnTop(true);
+                    setPined(true);
+                }
+                return;
+            }
+            if (!studyAlwaysOnTop && !manualPinedRef.current && (autoPinedRef.current || globalPinedRef.current)) {
+                appWindow.setAlwaysOnTop(false);
+                setPined(false);
+                autoPinedRef.current = false;
+                globalPinedRef.current = false;
+            }
         };
-        if (prevModeRef.current !== 'study') pin();
-        return atoms.sub(sourceTextAtom, pin);
-    }, [atoms, translateMode, pined]);
+        syncPin();
+        return atoms.sub(sourceTextAtom, syncPin);
+    }, [atoms, translateMode, pined, studyAlwaysOnTop]);
 
     useEffect(() => {
         const prevMode = prevModeRef.current;
@@ -132,11 +146,22 @@ export default function Translate() {
     }, [closeOnBlur, pined]);
     // 是否默认置顶
     useEffect(() => {
-        if (alwaysOnTop !== null && alwaysOnTop) {
+        if (alwaysOnTop !== null && translateMode !== 'study' && alwaysOnTop) {
             appWindow.setAlwaysOnTop(true);
             setPined(true);
+            globalPinedRef.current = true;
+        } else if (
+            alwaysOnTop !== null &&
+            !alwaysOnTop &&
+            translateMode !== 'study' &&
+            globalPinedRef.current &&
+            !manualPinedRef.current
+        ) {
+            appWindow.setAlwaysOnTop(false);
+            setPined(false);
+            globalPinedRef.current = false;
         }
-    }, [alwaysOnTop]);
+    }, [alwaysOnTop, translateMode]);
     // 保存窗口位置
     useEffect(() => {
         if (windowPosition !== null && windowPosition === 'pre_state') {
@@ -275,8 +300,12 @@ export default function Translate() {
                             appWindow.setAlwaysOnTop(false);
                             // 用户手动取消钉住，清掉自动标记
                             autoPinedRef.current = false;
+                            manualPinedRef.current = false;
+                            globalPinedRef.current = false;
                         } else {
                             appWindow.setAlwaysOnTop(true);
+                            manualPinedRef.current = true;
+                            globalPinedRef.current = false;
                         }
                         setPined(!pined);
                     }}

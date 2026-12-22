@@ -10,6 +10,6 @@ assert.equal(packageJson.version, tauri.version, 'package.json and tauri.conf.js
 assert.match(cargo, /tauri\s*=\s*\{\s*version\s*=\s*"2\./, 'this release line must stay on Tauri 2');
 assert.match(packageJson.dependencies['@tauri-apps/api'], /^\^2/, 'JS API must match Tauri 2');
 assert.match(packageJson.devDependencies['@tauri-apps/cli'], /^\^2/, 'CLI must match Tauri 2');
-assert.match(workflow, /pnpm\/action-setup@v4[\s\S]*version:\s*9/, 'release CI must use pnpm 9');
+assert.match(workflow, /pnpm\/action-setup@v4[\s\S]*version:\s*9\.15\.4/, 'release CI must use pnpm 9.15.4');
 assert.match(workflow, /steps\.ver\.outputs\.version/, 'release CI must derive the app version from the tag');
-console.log(`release line OK: pot-study ${packageJson.version}, Tauri 2, pnpm 9`);
+console.log(`release line OK: pot-study ${packageJson.version}, Tauri 2, pnpm 9.15.4`);

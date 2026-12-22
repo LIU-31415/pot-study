@@ -1,4 +1,4 @@
-import { Button, Card, CardBody, Input, Modal, ModalBody, ModalContent, ModalHeader } from '@nextui-org/react';
+import { Button, Card, CardBody, Input, Modal, ModalBody, ModalContent, ModalHeader, Switch } from '@nextui-org/react';
 import { toast } from 'react-hot-toast';
 import { useTranslation } from 'react-i18next';
 import React, { useEffect, useRef, useState } from 'react';
@@ -45,6 +45,7 @@ export default function Study() {
     const toastStyle = useToastStyle();
     const [studyServices, setStudyServices] = useConfig('study_services', []);
     const [studyServiceId, setStudyServiceId] = useConfig('study_service_id', '');
+    const [studyAlwaysOnTop, setStudyAlwaysOnTop] = useConfig('study_always_on_top', true);
     // 单向导出目标：翻译服务列表
     const [translateServiceList, setTranslateServiceList] = useConfig('translate_service_list', []);
     // 星标模型：一份列表跨服务共用，换服务不用重新标
@@ -453,6 +454,17 @@ export default function Study() {
         <>
             <Card className='mb-[10px]'>
                 <CardBody>
+                    <div className='config-item mb-4'>
+                        <div>
+                            <h3 className='my-auto'>{t('config.translate.study_always_on_top')}</h3>
+                            <p className='text-small text-default-500 mt-1'>
+                                {t('config.study.study_always_on_top_hint')}
+                            </p>
+                        </div>
+                        {studyAlwaysOnTop !== null && (
+                            <Switch isSelected={studyAlwaysOnTop} onValueChange={setStudyAlwaysOnTop} />
+                        )}
+                    </div>
                     <div className='mb-3'>
                         <h3 className='my-auto'>{t('config.study.service')}</h3>
                         <p className='text-small text-default-500 mt-1'>{t('config.study.service_hint')}</p>
