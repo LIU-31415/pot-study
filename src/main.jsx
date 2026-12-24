@@ -9,8 +9,10 @@ import { initEnv } from './utils/env';
 import App from './App';
 import { error as logError, info } from '@tauri-apps/plugin-log';
 
-// 设置页在常规选项就绪后才显示原生窗口，无需再叠加启动图标。
-if (appWindow.label === 'config') document.getElementById('boot')?.remove();
+// 设置和翻译窗口在内容准备好后才显示，直接露出首屏，不叠加启动图标。
+if (appWindow.label === 'config' || appWindow.label === 'translate') {
+    document.getElementById('boot')?.remove();
+}
 
 // 启动画面收起：纯视觉层，只做一次。
 // 埋点里的数字是「页面开始加载 → 首帧」的真实耗时，用于区分慢在 JS 解析还是别处。

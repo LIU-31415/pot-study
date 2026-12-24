@@ -249,7 +249,7 @@ export default function Translate() {
 
     return (
         <div
-            className={`relative window-enter bg-background h-screen w-screen ${
+            className={`relative bg-background h-screen w-screen ${
                 osType === 'Linux' && 'rounded-[14px] border-1 border-default-100'
             }`}
         >

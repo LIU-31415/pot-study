@@ -2,7 +2,7 @@ import { beginTrace, startupStep } from '../../../../features/translate/diagnost
 import { info } from '@tauri-apps/plugin-log';
 import { Button, Card, CardBody, CardFooter, Chip, Tooltip } from '@nextui-org/react';
 import { BaseDirectory, readTextFile } from '@tauri-apps/plugin-fs';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { LuVolume2 } from 'react-icons/lu';
 import { appWindow } from '../../../../infrastructure/window';
@@ -45,6 +45,7 @@ export default function SourceArea(props) {
     const [hideSource] = useConfig('hide_source', false);
     const [ttsPluginInfo, setTtsPluginInfo] = useState();
     const [windowType, setWindowType] = useState('[SELECTION_TRANSLATE]');
+    const [reveal, setReveal] = useState(null);
     const toastStyle = useToastStyle();
     const { t } = useTranslation();
     const textAreaRef = useRef();
@@ -104,10 +105,11 @@ export default function SourceArea(props) {
 
     const handleNewText = async (text, initial, trace) => {
         const live = queue.begin();
-        if (hideWindow && text !== '[INPUT_TRANSLATE]') appWindow.hide();
-        else if (initial || text === '[INPUT_TRANSLATE]') {
-            appWindow.show();
-            appWindow.setFocus();
+        if (hideWindow && text !== '[INPUT_TRANSLATE]') {
+            setReveal(null);
+            appWindow.hide();
+        } else if (initial || text === '[INPUT_TRANSLATE]') {
+            setReveal({ focus: true });
         }
         setDetectLanguage('');
         syncSourceText('');
@@ -200,12 +202,13 @@ export default function SourceArea(props) {
             });
         } else {
             trace?.finish('empty');
-            appWindow.show();
+            setReveal({ focus: false });
         }
     };
-    const ready = [detectEngine, deleteNewline, incrementalTranslate, recognizeLanguage, recognizeServiceList, hideWindow].every(
-        (value) => value !== null
-    );
+    const ready = [
+        detectEngine, deleteNewline, incrementalTranslate, recognizeLanguage,
+        recognizeServiceList, hideWindow, hideSource, appFontSize,
+    ].every((value) => value !== null);
     const servicesReady = Boolean(pluginList && serviceInstanceConfigMap);
     useEffect(() => {
         if (!ready) return;
@@ -236,7 +239,7 @@ export default function SourceArea(props) {
     const sourceForceExpanded = windowType === '[INPUT_TRANSLATE]';
     const sourceIsExpanded = sourceExpanded || sourceForceExpanded;
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         const el = textAreaRef.current;
         if (!el) return;
         const lineHeight = Math.round(appFontSize * 1.6);
@@ -250,6 +253,13 @@ export default function SourceArea(props) {
         el.style.overflowY = 'hidden';
         setHasOverflow(contentHeight > lineHeight + 2);
     }, [sourceText, sourceIsExpanded, appFontSize]);
+
+    // 在本次原文和输入框高度一起提交后再显示窗口，不等待语种检测或翻译结果。
+    useLayoutEffect(() => {
+        if (!reveal) return;
+        appWindow.show();
+        if (reveal.focus) appWindow.setFocus();
+    }, [reveal]);
 
     const transformVarName = function (str) {
         let str2 = str;
