@@ -54,6 +54,7 @@ use instance::*;
 use translation::{translation_snapshot, Requests};
 
 fn main() {
+    wait_for_predecessor();
     let context = tauri::generate_context!();
     let _instance = match acquire(&context.config().identifier) {
         Ok(Some(lock)) => lock,
@@ -92,10 +93,20 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(network::PendingRequests::default())
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "translate" && translation::park(window) {
+            match (window.label(), event) {
+                ("translate", tauri::WindowEvent::Moved(_)) => window::translation_moved(window),
+                ("translate", tauri::WindowEvent::CloseRequested { api, .. }) => {
+                    window::save_position(window);
+                    if translation::park(window) {
+                        api.prevent_close();
+                    }
+                }
+                ("config", tauri::WindowEvent::CloseRequested { api, .. })
+                    if window::park_config(window) =>
+                {
                     api.prevent_close();
                 }
+                _ => {}
             }
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 window
@@ -198,6 +209,7 @@ fn main() {
             translation_snapshot,
             translation::translate_recognized,
             open_config_window,
+            window::config_ready,
             cut_image,
             get_base64,
             copy_img,
@@ -224,12 +236,14 @@ fn main() {
         .build(context)
         .expect("error while running tauri application")
         // 窗口关闭不退出
-        .run(|_app_handle, event| {
-            if let tauri::RunEvent::ExitRequested {
-                api, code: None, ..
-            } = event
-            {
-                api.prevent_exit();
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                if code.is_none() {
+                    api.prevent_exit();
+                } else if let Some(view) = app.get_webview_window("translate") {
+                    // 托盘退出和重启可能早于拖动结束后的延迟保存。
+                    window::save_position(&view.as_ref().window());
+                }
             }
         });
 }

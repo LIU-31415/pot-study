@@ -1,7 +1,6 @@
 #[cfg(target_os = "macos")]
 use std::fs;
 
-use crate::config::get;
 use crate::config::get_i64;
 use crate::config::get_str;
 use crate::config::set;
@@ -10,6 +9,7 @@ use crate::APP;
 #[cfg(target_os = "macos")]
 use dirs::cache_dir;
 use log::{info, warn};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{Emitter, Listener, Manager, WebviewWindow as Window};
 
 // 显示器坐标使用物理像素，右边界与下边界属于相邻屏幕。
@@ -28,7 +28,6 @@ fn monitor_edges_and_negative_origins() {
     assert!(contains_cursor((0, 0), (2560, 1440), 0, 0));
 }
 
-// Creating a window on the mouse monitor
 fn build_window(label: &str, title: &str, initial: Option<&str>) -> (Window, bool) {
     // 埋点：从进入这个函数到 webview 创建完成（含显示器枚举、WebView2 初始化）
     let started = std::time::Instant::now();
@@ -37,8 +36,7 @@ fn build_window(label: &str, title: &str, initial: Option<&str>) -> (Window, boo
     match app_handle.get_webview_window(label) {
         Some(v) => {
             if label == "translate" && PREWARMED.swap(false, std::sync::atomic::Ordering::AcqRel) {
-                // 预热或重置后的窗口首次划词仍需要按光标位置和模式设置尺寸。
-                position_on_cursor_monitor(&v);
+                // 预热或重置后的首次划词仍需按当前模式设置位置与尺寸。
                 return (v, false);
             }
             // 重复翻译时，前台窗口无需恢复、显示和抢焦点。隐藏模式由前端决定何时显示。
@@ -48,8 +46,7 @@ fn build_window(label: &str, title: &str, initial: Option<&str>) -> (Window, boo
             {
                 return (v, true);
             }
-            // 窗口可能是最小化状态（缩在任务栏），先恢复再置前，
-            // 否则用户点“设置”后只能看到任务栏图标，还得再点一下才出来
+            // 先恢复最小化的窗口，再请求焦点。
             let _ = v.unminimize();
             let _ = v.show();
             // Windows 的前台锁定会让 set_focus 返回成功但窗口仍在后面，
@@ -77,7 +74,7 @@ fn build_window(label: &str, title: &str, initial: Option<&str>) -> (Window, boo
                 label,
                 tauri::WebviewUrl::App("index.html".into()),
             )
-            .focused(label != "translate")
+            .focused(!matches!(label, "translate" | "config"))
             .title(title)
             .visible(false);
 
@@ -94,6 +91,21 @@ fn build_window(label: &str, title: &str, initial: Option<&str>) -> (Window, boo
                     .decorations(false)
                     .shadow(label != "screenshot");
             }
+            if label == "config" {
+                builder = builder
+                    .inner_size(800.0, 600.0)
+                    .min_inner_size(800.0, 400.0);
+            } else if label == "translate" {
+                let (width, height) = translate_size();
+                builder = builder
+                    .skip_taskbar(true)
+                    .inner_size(width as f64, height as f64);
+                if remembers_position() {
+                    if let Some((x, y)) = saved_position() {
+                        builder = builder.position(x as f64, y as f64);
+                    }
+                }
+            }
             let window = builder.build().unwrap();
             info!(
                 "[perf] window '{}' webview created in {}ms",
@@ -101,7 +113,9 @@ fn build_window(label: &str, title: &str, initial: Option<&str>) -> (Window, boo
                 started.elapsed().as_millis()
             );
 
-            position_on_cursor_monitor(&window);
+            if label != "translate" {
+                position_on_cursor_monitor(&window);
+            }
             (window, false)
         }
     }
@@ -110,8 +124,7 @@ fn build_window(label: &str, title: &str, initial: Option<&str>) -> (Window, boo
 static PREWARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn prewarm_translation() {
-    let (window, _) = build_window("translate", "Translate", None);
-    let _ = window.set_skip_taskbar(true);
+    build_window("translate", "Translate", None);
     mark_prewarmed();
 }
 
@@ -135,44 +148,132 @@ fn position_on_cursor_monitor(window: &Window) {
     }
 }
 
-pub fn config_window() {
-    // 埋点：把「点了设置」到「窗口对象就绪」的耗时写进日志，
-    // 用来区分慢在窗口创建还是慢在前端渲染
-    let started = std::time::Instant::now();
-    let (window, exists) = build_window("config", "Config", None);
-    info!(
-        "[perf] config window {} in {}ms",
-        if exists { "reused" } else { "created" },
-        started.elapsed().as_millis()
-    );
-    window
-        .set_min_size(Some(tauri::LogicalSize::new(800, 400)))
-        .unwrap();
-    window.set_size(tauri::LogicalSize::new(800, 600)).unwrap();
-    window.center().unwrap();
-    // 新建的窗口是 visible(false)，不显式 show 就只会在任务栏留个图标
-    let _ = window.show();
+// 设置窗口的创建、唤起和回收统一在主线程执行。旧定时器不能销毁再次打开的窗口。
+const CONFIG_REUSE_SECONDS: u64 = 30;
+static CONFIG_EPOCH: AtomicU64 = AtomicU64::new(0);
+static CONFIG_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn present_config(window: &Window) {
+    if window.is_minimized().unwrap_or(false) {
+        let _ = window.unminimize();
+    }
+    if !window.is_visible().unwrap_or(false) {
+        if let Err(error) = window.show() {
+            warn!("Failed to show settings: {error}");
+            return;
+        }
+    }
     let _ = window.set_focus();
 }
 
-pub(crate) fn translate_window(text: &str) -> Window {
-    use mouse_position::mouse_position::{Mouse, Position};
-    let (window, exists) = build_window("translate", "Translate", Some(text));
-    if exists {
-        return window;
+#[tauri::command]
+pub fn config_ready(window: Window) {
+    if window.label() == "config" && !CONFIG_READY.swap(true, Ordering::AcqRel) {
+        present_config(&window);
     }
-    // Mouse physical position
-    let mut mouse_position = match Mouse::get_mouse_position() {
-        Mouse::Position { x, y } => Position { x, y },
-        Mouse::Error => {
-            warn!("Mouse position not found, using (0, 0) as default");
-            Position { x: 0, y: 0 }
+}
+
+pub fn config_window() {
+    let app = APP.get().unwrap();
+    let _ = app.run_on_main_thread(move || {
+        let started = std::time::Instant::now();
+        if let Some(window) = app.get_webview_window("config") {
+            if CONFIG_READY.load(Ordering::Acquire) {
+                CONFIG_EPOCH.fetch_add(1, Ordering::Relaxed);
+                present_config(&window);
+                info!(
+                    "[perf] config window reused in {}ms",
+                    started.elapsed().as_millis()
+                );
+            }
+            return;
         }
-    };
-    window.set_skip_taskbar(true).unwrap();
-    // Get Translate Window Size：按当前模式取各自的尺寸（快捷 / 学习分开记）
-    let study_mode = crate::translation::is_study();
-    let (w_key, h_key, w_default, h_default) = if study_mode {
+        CONFIG_READY.store(false, Ordering::Release);
+        let epoch = CONFIG_EPOCH.fetch_add(1, Ordering::Relaxed) + 1;
+        let (window, _) = build_window("config", "Config", None);
+        let _ = window.center();
+        // 前端异常时也允许用户看到错误或关闭窗口，不让隐藏窗口永久占用托盘入口。
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+            let _ = app.run_on_main_thread(move || {
+                if CONFIG_EPOCH.load(Ordering::Relaxed) == epoch
+                    && !CONFIG_READY.load(Ordering::Acquire)
+                {
+                    warn!("Settings readiness timed out");
+                    config_ready(window);
+                }
+            });
+        });
+    });
+}
+
+pub fn park_config(window: &tauri::Window) -> bool {
+    if !CONFIG_READY.load(Ordering::Acquire) || window.hide().is_err() {
+        return false;
+    }
+    let epoch = CONFIG_EPOCH.fetch_add(1, Ordering::Relaxed) + 1;
+    let app = APP.get().unwrap();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(CONFIG_REUSE_SECONDS)).await;
+        let _ = app.run_on_main_thread(move || {
+            if CONFIG_EPOCH.load(Ordering::Relaxed) != epoch {
+                return;
+            }
+            if let Some(window) = app.get_webview_window("config") {
+                if !window.is_visible().unwrap_or(true) {
+                    if let Err(error) = window.destroy() {
+                        warn!("Failed to release settings window: {error}");
+                    }
+                }
+            }
+        });
+    });
+    true
+}
+
+fn remembers_position() -> bool {
+    get_str("translate_window_position").as_deref() == Some("pre_state")
+}
+
+// WebView 重载会丢掉前端的延迟写入。只在窗口可见时取坐标，关闭前再同步一次。
+pub fn save_position(window: &tauri::Window) {
+    if !remembers_position()
+        || !window.is_visible().unwrap_or(false)
+        || window.is_minimized().unwrap_or(true)
+        || window.is_maximized().unwrap_or(true)
+    {
+        return;
+    }
+    if let (Ok(pos), Ok(scale)) = (window.outer_position(), window.scale_factor()) {
+        let logical = pos.to_logical::<i32>(scale);
+        crate::config::save_translate_position(logical.x, logical.y);
+    }
+}
+
+pub fn translation_moved(window: &tauri::Window) {
+    static MOVES: AtomicU64 = AtomicU64::new(0);
+    if !window.is_visible().unwrap_or(false) || !remembers_position() {
+        return;
+    }
+    let id = MOVES.fetch_add(1, Ordering::Relaxed) + 1;
+    let window = window.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        if MOVES.load(Ordering::Relaxed) == id {
+            save_position(&window);
+        }
+    });
+}
+
+fn saved_position() -> Option<(i32, i32)> {
+    Some((
+        get_i64("translate_window_position_x")?.try_into().ok()?,
+        get_i64("translate_window_position_y")?.try_into().ok()?,
+    ))
+}
+
+fn translate_size() -> (i64, i64) {
+    let (w, h, default_width, default_height) = if crate::translation::is_study() {
         ("study_window_width", "study_window_height", 700, 620)
     } else {
         (
@@ -182,109 +283,118 @@ pub(crate) fn translate_window(text: &str) -> Window {
             420,
         )
     };
-    // 「记住窗口大小」关掉时直接用默认尺寸。
-    // 之前前端不保存了，这里却照样读旧值，开关等于没效果。
-    let remember = get("translate_remember_window_size")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let mut width = if remember {
-        match get(w_key) {
-            Some(v) => v.as_i64().unwrap_or(w_default),
-            None => {
-                set(w_key, w_default);
-                w_default
+    if crate::config::get_bool("translate_remember_window_size") != Some(true) {
+        return (default_width, default_height);
+    }
+    let dimension = |key, default| {
+        get_i64(key)
+            .filter(|n| (200..=4000).contains(n))
+            .unwrap_or(default)
+    };
+    (dimension(w, default_width), dimension(h, default_height))
+}
+
+fn position_on_screen(
+    saved: Option<(i32, i32)>,
+    origin: (i32, i32),
+    size: (u32, u32),
+    dpi: f64,
+) -> Option<tauri::PhysicalPosition<i32>> {
+    let (x, y) = saved?;
+    let point = tauri::LogicalPosition::new(x, y).to_physical::<i32>(dpi);
+    contains_cursor(origin, size, point.x, point.y).then_some(point)
+}
+
+#[test]
+fn saved_position_uses_target_dpi_and_rejects_missing_or_offscreen_coordinates() {
+    let point = |xy| position_on_screen(xy, (0, 0), (2560, 1600), 1.5);
+    assert_eq!(
+        point(Some((572, 170))),
+        Some(tauri::PhysicalPosition::new(858, 255))
+    );
+    assert_eq!(
+        point(Some((0, 0))),
+        Some(tauri::PhysicalPosition::new(0, 0))
+    );
+    assert!(point(None).is_none());
+    assert!(point(Some((-1200, 80))).is_none());
+    assert_eq!(
+        position_on_screen(Some((-1200, 80)), (-1920, 0), (1920, 1080), 1.25),
+        Some(tauri::PhysicalPosition::new(-1500, 100))
+    );
+}
+
+pub(crate) fn translate_window(text: &str) -> Window {
+    use mouse_position::mouse_position::Mouse;
+    let (window, exists) = build_window("translate", "Translate", Some(text));
+    if exists {
+        return window;
+    }
+
+    let (width, height) = translate_size();
+    let cursor = match Mouse::get_mouse_position() {
+        Mouse::Position { x, y } => Some((x, y)),
+        Mouse::Error => None,
+    };
+    let remember = remembers_position();
+    let saved = if remember { saved_position() } else { None };
+    let screens = window.available_monitors().unwrap_or_default();
+    // 旧配置存的是按所在屏幕缩放后的全局逻辑坐标，不能用当前鼠标所在屏的比例来恢复。
+    let restored = screens.iter().find_map(|m| {
+        let p = m.position();
+        let s = m.size();
+        position_on_screen(saved, (p.x, p.y), (s.width, s.height), m.scale_factor())
+            .map(|xy| (m, xy))
+    });
+    let primary = window.primary_monitor().ok().flatten();
+    let screen = restored
+        .map(|(m, _)| m)
+        .or_else(|| {
+            let (x, y) = cursor?;
+            screens.iter().find(|m| {
+                let p = m.position();
+                let s = m.size();
+                contains_cursor((p.x, p.y), (s.width, s.height), x, y)
+            })
+        })
+        .or(primary.as_ref());
+    let Some(screen) = screen else {
+        let _ = window.set_size(tauri::LogicalSize::new(width as f64, height as f64));
+        let _ = window.center();
+        return window;
+    };
+    let size = tauri::LogicalSize::new(width as f64, height as f64)
+        .to_physical::<u32>(screen.scale_factor());
+    let pos = screen.position();
+    let bounds = screen.size();
+    let point = if let Some((_, point)) = restored {
+        point
+    } else if let Some((x, y)) = cursor.filter(|_| !remember) {
+        let fit = |v: i32, start: i32, extent: u32, length: u32| {
+            if i64::from(v) + i64::from(length) > i64::from(start) + i64::from(extent) {
+                v.saturating_sub(length as i32).max(start)
+            } else {
+                v
             }
-        }
+        };
+        tauri::PhysicalPosition::new(
+            fit(x, pos.x, bounds.width, size.width),
+            fit(y, pos.y, bounds.height, size.height),
+        )
     } else {
-        w_default
+        tauri::PhysicalPosition::new(
+            pos.x + (bounds.width.saturating_sub(size.width) / 2) as i32,
+            pos.y + (bounds.height.saturating_sub(size.height) / 2) as i32,
+        )
     };
-    let mut height = if remember {
-        match get(h_key) {
-            Some(v) => v.as_i64().unwrap_or(h_default),
-            None => {
-                set(h_key, h_default);
-                h_default
-            }
-        }
-    } else {
-        h_default
-    };
-    // 防御：异常值（负数、过大）回退到默认，与前端校验保持一致
-    if !(200..=4000).contains(&width) {
-        width = w_default;
+    // 新建、预热和短时复用都在隐藏期间完成定位。跨屏后再按目标 DPI 校正尺寸。
+    if let Err(error) = window
+        .set_position(point)
+        .and_then(|_| window.set_size(size))
+    {
+        warn!("Failed to place translation window: {error}");
+        let _ = window.center();
     }
-    if !(200..=4000).contains(&height) {
-        height = h_default;
-    }
-
-    let monitor = window
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| window.primary_monitor().ok().flatten());
-    let dpi = monitor.as_ref().map_or(1.0, |m| m.scale_factor());
-
-    window
-        .set_size(tauri::PhysicalSize::new(
-            (width as f64) * dpi,
-            (height as f64) * dpi,
-        ))
-        .unwrap();
-
-    let position_type = match get_str("translate_window_position") {
-        Some(v) => v,
-        None => "mouse".to_string(),
-    };
-
-    match position_type.as_str() {
-        "mouse" => {
-            // Adjust window position
-            let Some(monitor) = monitor else {
-                return window;
-            };
-            let monitor_size = monitor.size();
-            let monitor_size_width = monitor_size.width as f64;
-            let monitor_size_height = monitor_size.height as f64;
-            let monitor_position = monitor.position();
-            let monitor_position_x = monitor_position.x as f64;
-            let monitor_position_y = monitor_position.y as f64;
-
-            if mouse_position.x as f64 + width as f64 * dpi
-                > monitor_position_x + monitor_size_width
-            {
-                mouse_position.x -= (width as f64 * dpi) as i32;
-                if (mouse_position.x as f64) < monitor_position_x {
-                    mouse_position.x = monitor_position_x as i32;
-                }
-            }
-            if mouse_position.y as f64 + height as f64 * dpi
-                > monitor_position_y + monitor_size_height
-            {
-                mouse_position.y -= (height as f64 * dpi) as i32;
-                if (mouse_position.y as f64) < monitor_position_y {
-                    mouse_position.y = monitor_position_y as i32;
-                }
-            }
-
-            window
-                .set_position(tauri::PhysicalPosition::new(
-                    mouse_position.x,
-                    mouse_position.y,
-                ))
-                .unwrap();
-        }
-        _ => {
-            let position_x = get_i64("translate_window_position_x").unwrap_or_default();
-            let position_y = get_i64("translate_window_position_y").unwrap_or_default();
-            window
-                .set_position(tauri::PhysicalPosition::new(
-                    (position_x as f64) * dpi,
-                    (position_y as f64) * dpi,
-                ))
-                .unwrap();
-        }
-    }
-
     window
 }
 

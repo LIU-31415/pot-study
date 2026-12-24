@@ -1,7 +1,68 @@
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE},
-    System::Threading::CreateMutexW,
+    Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAIT_OBJECT_0},
+    System::Threading::{CreateMutexW, OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
 };
+
+const RESTART_AFTER: &str = "--restart-after=";
+
+fn replacement_args(
+    args: impl Iterator<Item = std::ffi::OsString>,
+) -> impl Iterator<Item = std::ffi::OsString> {
+    args.filter(|arg| !arg.to_string_lossy().starts_with(RESTART_AFTER))
+        .chain(std::iter::once(
+            format!("{RESTART_AFTER}{}", std::process::id()).into(),
+        ))
+}
+
+pub fn spawn_replacement() -> std::io::Result<()> {
+    let mut child = std::process::Command::new(std::env::current_exe()?);
+    child
+        .args(replacement_args(std::env::args_os().skip(1)))
+        .spawn()?;
+    Ok(())
+}
+
+#[test]
+fn repeated_restart_waits_only_for_the_latest_process() {
+    let args = [
+        "--open-config",
+        "--restart-after=123",
+        "--restart-after=456",
+    ];
+    let result: Vec<_> = replacement_args(args.into_iter().map(Into::into)).collect();
+    assert_eq!(result.len(), 2);
+    assert_eq!(result[0], "--open-config");
+    assert_eq!(
+        result[1],
+        std::ffi::OsString::from(format!("--restart-after={}", std::process::id()))
+    );
+}
+
+// 仅托盘重启等待。普通双击仍立即检查单实例锁，超时也不能绕过它。
+pub fn wait_for_predecessor() {
+    let Some(pid) = std::env::args_os().find_map(|arg| {
+        arg.to_str()?
+            .strip_prefix(RESTART_AFTER)?
+            .parse::<u32>()
+            .ok()
+    }) else {
+        return;
+    };
+    if pid == std::process::id() || pid == 0 {
+        return;
+    }
+    // 旧进程如果已经退出，OpenProcess 会失败，此时可直接检查锁。
+    unsafe {
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if !handle.is_null() {
+            let result = WaitForSingleObject(handle, 10_000);
+            CloseHandle(handle);
+            if result != WAIT_OBJECT_0 {
+                eprintln!("Restart wait failed: {result}");
+            }
+        }
+    }
+}
 
 pub struct InstanceLock(HANDLE);
 

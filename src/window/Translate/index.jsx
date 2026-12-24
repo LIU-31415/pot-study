@@ -21,13 +21,11 @@ import { store } from '../../utils/store';
 
 startupStep('translateModule');
 let resizeTimeout = null;
-let moveTimeout = null;
 
 export default function Translate() {
     const [closeOnBlur] = useConfig('translate_close_on_blur', true);
     const [alwaysOnTop] = useConfig('translate_always_on_top', false);
     const [studyAlwaysOnTop] = useConfig('study_always_on_top', true);
-    const [windowPosition] = useConfig('translate_window_position', 'mouse');
     const translateMode = useAtomValue(translateModeAtom);
     const atoms = useStore();
     const modeRef = useRef(translateMode);
@@ -162,33 +160,6 @@ export default function Translate() {
             globalPinedRef.current = false;
         }
     }, [alwaysOnTop, translateMode]);
-    // 保存窗口位置
-    useEffect(() => {
-        if (windowPosition !== null && windowPosition === 'pre_state') {
-            const unlistenMove = listen('tauri://move', async () => {
-                if (moveTimeout) {
-                    clearTimeout(moveTimeout);
-                }
-                moveTimeout = setTimeout(async () => {
-                    if (appWindow.label === 'translate') {
-                        let position = await appWindow.outerPosition();
-                        const monitor = await currentMonitor();
-                        const factor = monitor.scaleFactor;
-                        position = position.toLogical(factor);
-                        await store.set('translate_window_position_x', parseInt(position.x));
-                        await store.set('translate_window_position_y', parseInt(position.y));
-                        await store.save();
-                    }
-                }, 100);
-            });
-            return () => {
-                clearTimeout(moveTimeout);
-                unlistenMove.then((f) => {
-                    f();
-                });
-            };
-        }
-    }, [windowPosition]);
     // 保存窗口大小
     useEffect(() => {
         if (rememberWindowSize !== null && rememberWindowSize) {

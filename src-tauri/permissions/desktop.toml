@@ -8,7 +8,7 @@ commands.allow = ["write_settings", "open_devtools"]
 
 [[permission]]
 identifier = "manage-settings"
-commands.allow = ["register_shortcut_by_frontend", "update_tray", "font_list", "install_plugin", "history_clear", "history_page", "history_edit", "updater_window", "set_proxy", "unset_proxy", "sync_system_proxy", "webdav", "local", "aliyun"]
+commands.allow = ["config_ready", "register_shortcut_by_frontend", "update_tray", "font_list", "install_plugin", "history_clear", "history_page", "history_edit", "updater_window", "set_proxy", "unset_proxy", "sync_system_proxy", "webdav", "local", "aliyun"]
 
 [[permission]]
 identifier = "run-services"

@@ -172,8 +172,29 @@ fn on_view_log_click(app: &AppHandle) {
     }
 }
 fn on_restart_click(app: &AppHandle) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static RESTARTING: AtomicBool = AtomicBool::new(false);
+    if RESTARTING.swap(true, Ordering::AcqRel) {
+        return;
+    }
     info!("============== Restart App ==============");
-    app.restart();
+    if let Err(error) = crate::instance::spawn_replacement() {
+        RESTARTING.store(false, Ordering::Release);
+        log::error!("Failed to restart Pot Study: {error}");
+        use tauri_plugin_notification::NotificationExt;
+        let _ = app
+            .notification()
+            .builder()
+            .title("Pot Study")
+            .body(format!(
+                "{}: {error}",
+                labels(&get_str("app_language").unwrap_or_default()).restart
+            ))
+            .show();
+        return;
+    }
+    let _ = app.global_shortcut().unregister_all();
+    app.exit(0);
 }
 fn on_quit_click(app: &AppHandle) {
     let _ = app.global_shortcut().unregister_all();

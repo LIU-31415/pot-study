@@ -294,6 +294,15 @@ pub fn get_i64(key: &str) -> Option<i64> {
     get(key).and_then(|v| v.as_i64())
 }
 
+pub fn save_translate_position(x: i32, y: i32) {
+    let mut values = Settings::new();
+    values.insert("translate_window_position_x".into(), json!(x));
+    values.insert("translate_window_position_y".into(), json!(y));
+    if let Err(error) = apply_settings(values, vec![], Settings::new()) {
+        warn!("Failed to save translation window position: {error}");
+    }
+}
+
 pub fn get_str(key: &str) -> Option<String> {
     get(key).and_then(|v| v.as_str().map(|s| s.to_string()))
 }

@@ -26,8 +26,8 @@ const disable = () => invoke('plugin:autostart|disable');
 let timer = null;
 
 export default function General() {
-    const [autoStart, setAutoStart] = useState(false);
-    const [fontList, setFontList] = useState(null);
+    const [autoStart, setAutoStart] = useState(null);
+    const [fontList, setFontList] = useState([]);
     const [prewarm, setPrewarm] = useConfig('prewarm_translate', false);
     const [reuse, setReuse] = useConfig('translate_reuse_seconds', 10);
     const [shortEnglish, setShortEnglish] = useConfig('preload_short_english', true);
@@ -76,13 +76,27 @@ export default function General() {
     };
 
     useEffect(() => {
-        isEnabled().then((v) => {
-            setAutoStart(v);
-        });
-        invoke('font_list').then((v) => {
-            setFontList(v);
-        });
+        isEnabled().then(setAutoStart, () => setAutoStart(false));
+        invoke('font_list').then(setFontList, () => setFontList([]));
     }, []);
+
+    const ready = [autoStart, prewarm, reuse, shortEnglish, appTheme, appLanguage, appFontSize, trayClickEvent]
+        .every((value) => value !== null);
+    useEffect(() => {
+        if (!ready) return;
+        // 隐藏的 WebView2 有时暂停绘制，不能只依赖动画帧唤起窗口。
+        const show = () => {
+            cancelAnimationFrame(frame);
+            clearTimeout(timer);
+            invoke('config_ready').catch(() => {});
+        };
+        const frame = requestAnimationFrame(show);
+        const timer = setTimeout(show, 64);
+        return () => {
+            cancelAnimationFrame(frame);
+            clearTimeout(timer);
+        };
+    }, [ready]);
 
     return (
         <>
@@ -91,7 +105,7 @@ export default function General() {
                     <div className='config-item'>
                         <h3>{t('config.general.auto_start')}</h3>
                         <Switch
-                            isSelected={autoStart}
+                            isSelected={autoStart ?? false}
                             onValueChange={(v) => {
                                 setAutoStart(v);
                                 if (v) {
@@ -380,7 +394,7 @@ export default function General() {
                     </div>
                     <div className='config-item'>
                         <h3 className='my-auto'>{t('config.general.app_font')}</h3>
-                        {appFont !== null && fontList !== null && (
+                        {appFont !== null && (
                             <Dropdown>
                                 <DropdownTrigger>
                                     <Button
@@ -424,7 +438,7 @@ export default function General() {
                     </div>
                     <div className='config-item'>
                         <h3 className='my-auto'>{t('config.general.app_fallback_font')}</h3>
-                        {appFallbackFont !== null && fontList !== null && (
+                        {appFallbackFont !== null && (
                             <Dropdown>
                                 <DropdownTrigger>
                                     <Button
