@@ -36,7 +36,7 @@ import useMeasure from 'react-use-measure';
 import * as builtinCollectionServices from '../../../../services/collection';
 import { sourceLanguageAtom, targetLanguageAtom } from '../LanguageArea';
 import { useConfig, useToastStyle, useVoice } from '../../../../hooks';
-import { sourceTextAtom, detectLanguageAtom } from '../SourceArea';
+import { sourceTextAtom, submissionAtom, detectLanguageAtom } from '../SourceArea';
 import { invoke_plugin } from '../../../../utils/invoke_plugin';
 import * as builtinServices from '../../../../services/translate';
 import * as builtinTtsServices from '../../../../services/tts';
@@ -53,7 +53,7 @@ import {
 } from '../../../../utils/service_instance';
 
 export default function TargetArea(props) {
-    const { index, name, translateServiceInstanceList, pluginList, serviceInstanceConfigMap, ...drag } = props;
+    const { index, name, repeatId, translateServiceInstanceList, pluginList, serviceInstanceConfigMap, ...drag } = props;
 
     const [selectedKey, setSelectedKey] = useState(name);
     // 插件列表在窗口打开期间也会刷新，已移除的临时选择回退到卡片本身的服务。
@@ -84,6 +84,7 @@ export default function TargetArea(props) {
     const [error, setError] = useState('');
 
     const sourceText = useAtomValue(sourceTextAtom);
+    const submission = useAtomValue(submissionAtom);
     const sourceLanguage = useAtomValue(sourceLanguageAtom);
     const targetLanguage = useAtomValue(targetLanguageAtom);
     const [autoCopy] = useConfig('translate_auto_copy', 'disable');
@@ -104,6 +105,7 @@ export default function TargetArea(props) {
     }, [error]);
 
     const request = useRef(null);
+    const retryAfter = useRef(null);
     const effectiveTarget = quickTargetLanguage(sourceLanguage, targetLanguage, detectLanguage, translateSecondLanguage);
 
     useEffect(() => {
@@ -118,12 +120,14 @@ export default function TargetArea(props) {
                 if (hideWindow) sendNotification({ title: t('common.write_clipboard'), body: sourceText });
             });
         }
-    }, [index, sourceText, autoCopy, hideWindow, clipboardMonitor]);
+    }, [index, sourceText, submission, autoCopy, hideWindow, clipboardMonitor]);
 
     useEffect(() => {
+        retryAfter.current = null;
         setResult('');
         setError('');
         setIsLoading(false);
+        setHide(true);
         if (
             sourceText.trim() &&
             effectiveTarget &&
@@ -136,6 +140,7 @@ export default function TargetArea(props) {
         return () => request.current?.abort();
     }, [
         sourceText,
+        submission,
         sourceLanguage,
         effectiveTarget,
         autoCopy,
@@ -144,10 +149,16 @@ export default function TargetArea(props) {
         clipboardMonitor,
     ]);
 
+    // 重复划词只重试失败的卡片或恢复正译，不打断其他服务已经开始的请求。
+    useEffect(() => {
+        if (retryAfter.current !== null && repeatId > retryAfter.current) translate();
+    }, [repeatId]);
+
     // 正译和回译共用一次请求的生命周期，切换原文或服务后旧回调不能再更新界面。
     const translate = async (back = false) => {
         request.current?.abort();
         request.current = new AbortController();
+        retryAfter.current = back ? repeatId : null;
         const { signal } = request.current;
         const key = currentTranslateServiceInstanceKey;
         const name = getServiceName(key);
@@ -191,6 +202,7 @@ export default function TargetArea(props) {
             const translated = typeof value === 'string' ? value.trim() : value;
             setResult(translated);
             if (translated !== '') setHide(false);
+            else retryAfter.current = repeatId;
 
             // 回译只更新当前卡片，不重复写历史记录或剪贴板。
             if (back) return;
@@ -208,6 +220,7 @@ export default function TargetArea(props) {
             }
         } catch (error) {
             if (signal.aborted) return;
+            retryAfter.current = repeatId;
             setResult('');
             setError(String(error));
             setHide(false);

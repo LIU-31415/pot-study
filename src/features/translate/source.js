@@ -39,3 +39,25 @@ export function selectionText(text, previous, incremental, joinLines) {
         : raw.trim();
     return incremental && previous ? previous + ' ' + value : value;
 }
+
+// 仅复用当前窗口正在处理或显示的划词。只比对现有草稿，不另存原文和译文。
+export function prepareSelection({ text, mode }, draft, previous, { incremental, joinLines, hidden, engine }) {
+    if (!text.trim() || text === '[INPUT_TRANSLATE]' || text === '[IMAGE_TRANSLATE]') return null;
+    const next = selectionText(text, draft, incremental, joinLines);
+    const reusable = !incremental && !hidden;
+    const repeat =
+        reusable && next === draft && previous?.live() === true && previous.mode === mode && previous.engine === engine;
+    return { text: next, mode: reusable ? mode : null, repeat };
+}
+
+// 短暂的本地检测不闪提示。切换输入时即使旧检测尚未返回，也要立刻撤掉旧提示。
+export function indicateSlowDetection(signal, show) {
+    const timer = setTimeout(() => show(true), 180);
+    const stop = () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', stop);
+        show(false);
+    };
+    signal.addEventListener('abort', stop);
+    return stop;
+}
