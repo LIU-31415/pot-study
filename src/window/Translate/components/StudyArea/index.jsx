@@ -33,6 +33,7 @@ import {
     createCache,
     markdown,
     runBatches,
+    retryFailed,
     sameSentenceGroup,
     shortModel,
 } from '../../../../features/study/engine';
@@ -163,7 +164,11 @@ export default function StudyArea() {
     const baseActive = resolveActiveStudyService(studyList, studyServiceId);
     const name = baseActive?.id ?? '';
     // 生效配置：迁移后 map 为空，这里只作兜底，防止迁移写盘失败时丢模型
-    const active = baseActive ? { ...baseActive, model: modelMap[baseActive.id] || baseActive.model } : null;
+    const activeModel = modelMap[name] || baseActive?.model;
+    const active = React.useMemo(
+        () => (baseActive ? { ...baseActive, model: activeModel } : null),
+        [baseActive, activeModel]
+    );
     // 各服务的模型列表（异步拉，失败就只用默认模型）
     const [serviceModels, setServiceModels] = useState({});
     // 服务集合的指纹：增删服务时用它当依赖，数组引用每次 render 都变
@@ -189,15 +194,11 @@ export default function StudyArea() {
     // 在跑的请求：重译/切模型/关窗口时要真取消，光靠 runId 只挡回写
     const abortRef = useRef(null);
 
-    // 翻译请求里读 ref 而不是闭包：换了模型/服务不自动重译，
-    // 但下一次真正发请求时必须用最新的那个
-    const activeRef = useRef(null);
-    activeRef.current = active;
     const cacheRef = useRef(null);
     if (!cacheRef.current) cacheRef.current = createCache();
     const { get: touchCache, put: writeCache } = cacheRef.current;
-    // 当前选的模型对这段文字翻过没有：没翻过就把重译按钮变色提醒
-    const [modelChanged, setModelChanged] = useState(false);
+    // 只保留当前显示结果的来源，不能把另一模型的译文补进来。
+    const [resultKey, setResultKey] = useState(null);
 
     // 关窗口或切模式时取消在途请求
     useEffect(() => {
@@ -261,22 +262,29 @@ export default function StudyArea() {
         studyModelMap !== null
     );
 
-    const runTranslate = async ({ trace = null, refresh = false }) => {
-        if (!ready) return;
-        // 上一轮还在跑就取消掉，避免旧流继续占内存
+    const currentKey = React.useMemo(
+        () => (ready ? makeCacheKey(active, sourceText, sourceLanguage, effectiveTarget) : null),
+        [ready, active, sourceText, sourceLanguage, effectiveTarget]
+    );
+    // 工具栏回调可能晚于切换配置触发。让这一轮的模型、密钥和缓存键始终对应。
+    const activeRef = useRef(null);
+    activeRef.current = { service: active, key: currentKey };
+    const modelChanged = ready && resultKey !== null && resultKey !== currentKey;
+    const failedCount = React.useMemo(
+        () => (isLoading ? 0 : pairs.reduce((n, row) => n + (row.error ? 1 : 0), 0)),
+        [isLoading, pairs]
+    );
+    const partial = failedCount > 0 && failedCount < pairs.length;
+    const canRetry = partial && ready && resultKey === currentKey;
+
+    const runTranslate = async ({ trace = null, refresh = false, retry = false }) => {
+        if (!ready || (retry && !canRetry)) return;
+        const { service: snapshot, key: cacheKey } = activeRef.current;
+        if (cacheKey !== currentKey) return;
         abortRef.current?.abort();
-        // 冻结这一轮的配置：翻译途中切模型不能让后续批次改用新模型，
-        // 否则一批用 A 一批用 B，混合结果还会写进 A 的缓存
-        const act = activeRef.current;
-        const snapshot = {
-            url: act?.url,
-            apiKey: act?.apiKey,
-            model: act?.model,
-            reasoningEffort: act?.reasoningEffort,
-        };
-        const cacheKey = makeCacheKey(act, sourceText, sourceLanguage, effectiveTarget);
-        // 手动重译必须发起新请求，只有完整成功后才替换之前的缓存。
-        const cached = refresh ? undefined : touchCache(cacheKey);
+        setResultKey(cacheKey);
+        // 手动重译和补译都要绕过之前的缓存，只有完整成功后才替换。
+        const cached = refresh || retry ? undefined : touchCache(cacheKey);
         if (cached) {
             // 这段文字已经用这个模型翻过：直接展示，不发请求
             runId.current++;
@@ -286,7 +294,6 @@ export default function StudyArea() {
             setPairs(cached);
             trace?.finish('cached');
             setSelected(new Set());
-            setModelChanged(false);
             return;
         }
         const id = ++runId.current;
@@ -294,10 +301,9 @@ export default function StudyArea() {
         abortRef.current = controller;
         setError('');
         setIsLoading(true);
-        setModelChanged(false);
 
-        const sentences = splitSentences(sourceText);
-        const count = batches(sentences.length).length;
+        const sentences = retry ? null : splitSentences(sourceText);
+        const count = batches(sentences?.length ?? failedCount).length;
         setBatchInfo(count > 1 ? t('translate.study_batches', { n: count }) : '');
         const request = async (items, setResult) => {
             const LanguageEnum = openai.Language;
@@ -332,8 +338,7 @@ export default function StudyArea() {
             });
         };
         try {
-            const result = await runBatches({
-                sentences,
+            const options = {
                 request,
                 signal: controller.signal,
                 failed: t('translate.study_failed'),
@@ -343,22 +348,16 @@ export default function StudyArea() {
                         setPairs(rows);
                     }
                 },
-            });
+            };
+            const result = retry
+                ? await retryFailed(pairs, options)
+                : await runBatches({ ...options, sentences });
             if (runId.current === id) {
                 if (result) {
                     trace?.finish('complete');
                     writeCache(cacheKey, result);
                     info('[perf] study complete: ' + result.length);
                 } else if (!controller.signal.aborted) info('[perf] study incomplete');
-                // 翻译途中换了模型或思考强度：这轮结果是旧配置跑的，
-                // 不能把「当前配置还没应用」的提示清掉，否则用户会以为新设置已经生效
-                const cur = activeRef.current;
-                const sameConfig =
-                    cur?.id === act?.id &&
-                    cur?.url === snapshot.url &&
-                    cur?.model === snapshot.model &&
-                    (cur?.reasoningEffort ?? '') === (snapshot.reasoningEffort ?? '');
-                if (sameConfig) setModelChanged(false);
             }
         } finally {
             trace?.finish(controller.signal.aborted ? 'cancelled' : 'incomplete');
@@ -368,22 +367,17 @@ export default function StudyArea() {
 
     // 换模型或换服务时，这段文字要是用新选的模型翻过，直接切过去看，不发请求
     useEffect(() => {
-        const act = activeRef.current;
-        if (!ready || !act?.model || !pairsRef.current.length) return;
-        const key = makeCacheKey(act, sourceText, sourceLanguage, effectiveTarget);
-        const cached = touchCache(key);
+        if (!ready || !active?.model || !pairsRef.current.length || currentKey === resultKey) return;
+        const cached = touchCache(currentKey);
         if (cached) {
             // 切过去的同时要把上一个模型的任务收尾，否则 spinner 会一直转
             runId.current++;
             abortRef.current?.abort();
             setIsLoading(false);
             setBatchInfo('');
+            setResultKey(currentKey);
             setPairs(cached);
             setSelected(new Set());
-            setModelChanged(false);
-        } else {
-            // 这个模型没翻过这段：保持当前结果，只把重译按钮变色
-            setModelChanged(true);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [active?.id, active?.url, active?.model, active?.reasoningEffort]);
@@ -415,7 +409,7 @@ export default function StudyArea() {
             setPairs([]);
             setIsLoading(false);
             setBatchInfo('');
-            setModelChanged(false);
+            setResultKey(null);
             return;
         }
         runTranslate({ trace: claimTrace() });
@@ -460,6 +454,12 @@ export default function StudyArea() {
 
     // 导出：选中了就只导选中的，没选就导全部
     const canExport = !isLoading && pairs.some((p, i) => p.dst && (!selected.size || selected.has(i)));
+    const copyLabel = selected.size
+        ? t('translate.study_copy_selected', { n: selected.size })
+        : t('translate.study_copy_all');
+    const saveLabel = selected.size
+        ? t('translate.study_save_selected', { n: selected.size })
+        : t('translate.study_save_all');
     const buildMarkdown = (items) => markdown(items, copyModeRef.current);
 
     const exportItems = () => {
@@ -678,18 +678,13 @@ export default function StudyArea() {
                                 {t('translate.study_copy_target')}
                             </button>
                         </div>
-                        <Tooltip
-                            content={
-                                selected.size > 0
-                                    ? t('translate.study_copy_selected', { n: selected.size })
-                                    : t('translate.study_copy_all')
-                            }
-                        >
+                        <Tooltip content={copyLabel}>
                             <Button
                                 isIconOnly
                                 variant='light'
                                 size='sm'
                                 className='rounded-full'
+                                aria-label={copyLabel}
                                 isDisabled={!canExport}
                                 onPress={handleCopy}
                             >
@@ -700,18 +695,13 @@ export default function StudyArea() {
                                 )}
                             </Button>
                         </Tooltip>
-                        <Tooltip
-                            content={
-                                selected.size > 0
-                                    ? t('translate.study_save_selected', { n: selected.size })
-                                    : t('translate.study_save_all')
-                            }
-                        >
+                        <Tooltip content={saveLabel}>
                             <Button
                                 isIconOnly
                                 variant='light'
                                 size='sm'
                                 className='rounded-full'
+                                aria-label={saveLabel}
                                 isDisabled={!canExport}
                                 onPress={handleSave}
                             >
@@ -724,7 +714,7 @@ export default function StudyArea() {
                                     ? t('translate.study_retranslate_new', {
                                           name: shortModel(modelLabel),
                                       })
-                                    : t('translate.translate')
+                                    : t('translate.study_refresh_all')
                             }
                         >
                             <Button
@@ -733,6 +723,7 @@ export default function StudyArea() {
                                 color={modelChanged ? 'primary' : 'default'}
                                 size='sm'
                                 className='rounded-full'
+                                aria-label={t('translate.study_refresh_all')}
                                 isDisabled={!ready}
                                 onPress={() => runTranslate({ refresh: true })}
                             >
@@ -741,6 +732,27 @@ export default function StudyArea() {
                         </Tooltip>
                     </div>
                 </CardHeader>
+                {partial && (
+                    <div className='mx-3 mt-1 flex flex-wrap items-center justify-between gap-1 rounded-lg bg-warning-50 px-2 py-1 text-xs'>
+                        <span
+                            role='status'
+                            className='text-foreground'
+                        >
+                            {t('translate.study_partial', { done: pairs.length - failedCount, total: pairs.length })}
+                        </span>
+                        {canRetry ? (
+                            <button
+                                type='button'
+                                className='rounded-md px-2 py-1 font-medium text-primary hover:bg-primary/10'
+                                onClick={() => runTranslate({ retry: true })}
+                            >
+                                {t('translate.study_retry_failed', { count: failedCount })}
+                            </button>
+                        ) : (
+                            <span className='text-default-600'>{t('translate.study_retry_original')}</span>
+                        )}
+                    </div>
+                )}
                 <CardBody className='bg-content1 px-3 pt-2 pb-0.5'>
                     {error ? (
                         <div className='text-[13px] text-danger py-2 break-all'>{error}</div>
