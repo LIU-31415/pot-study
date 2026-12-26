@@ -28,9 +28,13 @@ export default function App() {
 
     useEffect(() => {
         const allowKeys = ['c', 'v', 'x', 'a', 'z', 'y'];
+        const editKeys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'Backspace', 'Delete'];
         const handler = async (e) => {
+            // WebView2 在输入法处理按键时也可能只报告键码 229。
+            if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
             if (e.ctrlKey && !allowKeys.includes(e.key.toLowerCase())) {
-                e.preventDefault();
+                const editor = e.target.matches?.('input, textarea') || e.target.isContentEditable;
+                if (!editor || !editKeys.includes(e.key)) e.preventDefault();
             }
             if (devMode !== null && devMode) {
                 if (e.key === 'F12') {
@@ -40,7 +44,7 @@ export default function App() {
             if (e.key.startsWith('F') && e.key.length > 1) {
                 e.preventDefault();
             }
-            if (e.key === 'Escape') {
+            if (e.key === 'Escape' && !e.repeat) {
                 // 先把合并窗口里没落盘的配置写完，再关窗口
                 await flushAllConfigs();
                 await appWindow.close();

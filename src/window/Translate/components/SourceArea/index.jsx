@@ -133,12 +133,13 @@ export default function SourceArea(props) {
     };
 
     const keyDown = (event) => {
-        if (event.nativeEvent.isComposing) return;
+        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
         if (event.key === 'Enter' && !event.shiftKey) {
             event.preventDefault();
             submit(sourceText);
         } else if (event.key === 'Escape') {
-            appWindow.close();
+            // App 统一保存设置并关闭窗口，等待期间不要再提交尚未发出的输入。
+            if (!event.defaultPrevented && !event.repeat) queue.begin();
         } else if (event.altKey && event.shiftKey && event.code === 'KeyU') {
             const { value, selectionStart, selectionEnd } = event.currentTarget;
             const converted = transformVarName(value.slice(selectionStart, selectionEnd));
