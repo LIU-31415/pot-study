@@ -278,3 +278,30 @@ test('audio is lazy and a late end event cannot disconnect the next playback', a
     assert.equal(sources[1].closed, undefined);
     sources[1].onended();
 });
+
+test('UI locales load on demand with regional and English fallbacks', async (t) => {
+    const { createServer } = await import('vite');
+    // 用项目自己的 Vite 解析 JSX 和 JSON，不监听端口，也不启动文件监视。
+    const vite = await createServer({
+        configFile: false,
+        server: { middlewareMode: true, hmr: false, watch: null },
+        optimizeDeps: { noDiscovery: true },
+    });
+    t.after(() => vite.close());
+    const { default: i18n } = await vite.ssrLoadModule('/src/i18n/index.jsx');
+    const study = i18n.t('config.study.title');
+    assert.deepEqual(Object.keys(i18n.store.data).sort(), ['en', 'zh_cn', 'zh_tw']);
+    await i18n.changeLanguage('zh_tw');
+    assert.equal(i18n.t('config.study.title'), i18n.t('config.study.title', { lng: 'zh_cn' }));
+    await i18n.changeLanguage('pt_pt');
+    assert.ok(i18n.hasResourceBundle('pt_br', 'translation'));
+    assert.equal(i18n.t('config.study.title'), study);
+    assert.equal(i18n.hasResourceBundle('ja', 'translation'), false);
+    const languages = [
+        'ja', 'ko', 'fr', 'de', 'es', 'ru', 'it', 'tr', 'pt_pt', 'pt_br', 'nb_no', 'nn_no', 'fa', 'uk', 'ar', 'he',
+    ];
+    for (const code of languages) {
+        await i18n.changeLanguage(code);
+        assert.ok(Object.keys(i18n.getResourceBundle(code, 'translation')).length, code);
+    }
+});
