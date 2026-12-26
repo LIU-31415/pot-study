@@ -1,11 +1,6 @@
 import { beginTrace, claimTrace, traceCommit } from '../src/features/translate/diagnostics.js';
 import test from 'node:test';
-import {
-    createSourceQueue,
-    indicateSlowDetection,
-    prepareSelection,
-    selectionText,
-} from '../src/features/translate/source.js';
+import { createSourceQueue, selectionText } from '../src/features/translate/source.js';
 import assert from 'node:assert/strict';
 import {
     batches,
@@ -315,47 +310,6 @@ test('1000 sentences need 50 calls but not 50 full list updates', async () => {
     assert.equal(frames.length, 3);
     assert.equal(result[999].dst, 'translated 999');
     assert.deepEqual(result, frames.at(-1));
-});
-
-test('only an unedited selection in the same window mode and detection engine can be reused', () => {
-    const queue = createSourceQueue();
-    const active = { mode: 'quick', engine: 'local', live: queue.begin() };
-    const select = (text, options = {}, mode = 'quick') =>
-        prepareSelection({ text, mode }, 'Hello', active, { engine: 'local', ...options });
-    assert.equal(select(' Hello ').repeat, true);
-    assert.equal(select('Hel-\nlo', { joinLines: true }).repeat, true);
-    assert.equal(select('hello').repeat, false);
-    assert.equal(select('Hello', {}, 'study').repeat, false);
-    assert.equal(select('Hello', { engine: 'baidu' }).repeat, false);
-    assert.equal(select('Hello', { hidden: true }).repeat, false);
-    assert.equal(select('Hello', { incremental: true }).text, 'Hello Hello');
-    for (const token of ['[INPUT_TRANSLATE]', '[IMAGE_TRANSLATE]', ' ']) assert.equal(select(token), null);
-    queue.begin();
-    assert.equal(select('Hello').repeat, false);
-});
-
-test('slow detection feedback is delayed and cancelled with the input that started it', (t) => {
-    t.mock.timers.enable({ apis: ['setTimeout'] });
-    const queue = createSourceQueue();
-    let visible = false;
-    const start = () => indicateSlowDetection(queue.signal, (value) => {
-        visible = value;
-    });
-    const finish = start();
-    t.mock.timers.tick(179);
-    assert.equal(visible, false);
-    finish();
-    t.mock.timers.tick(500);
-    assert.equal(visible, false);
-    start();
-    t.mock.timers.tick(180);
-    assert.equal(visible, true);
-    queue.begin();
-    assert.equal(visible, false);
-    start();
-    queue.begin();
-    t.mock.timers.tick(500);
-    assert.equal(visible, false);
 });
 
 test('quick translation waits for detection only in automatic mode and uses the effective target', () => {

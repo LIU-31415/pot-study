@@ -14,33 +14,24 @@ import { LuChevronDown } from 'react-icons/lu';
 import { LuChevronUp } from 'react-icons/lu';
 import { LuTrash2 } from 'react-icons/lu';
 import { invoke } from '@tauri-apps/api/core';
-import { atom, useAtom, useSetAtom } from 'jotai';
+import { atom, useAtom } from 'jotai';
 import { getServiceName, getServiceSouceType, ServiceSourceType } from '../../../../utils/service_instance';
 import { useConfig, useSyncAtom, useVoice, useToastStyle } from '../../../../hooks';
 import { invoke_plugin } from '../../../../utils/invoke_plugin';
 import * as recognizeServices from '../../../../services/recognize';
 import * as builtinTtsServices from '../../../../services/tts';
-import {
-    createSourceQueue,
-    indicateSlowDetection,
-    prepareSelection,
-    selectionText,
-} from '../../../../features/translate/source';
+import { createSourceQueue, selectionText } from '../../../../features/translate/source';
 import detect from '../../../../utils/lang_detect';
 
 export const sourceTextAtom = atom('');
-export const submissionAtom = atom(0);
 export const detectLanguageAtom = atom('');
-export const slowDetectionAtom = atom(false);
 export const translateModeAtom = atom('quick');
 
 export default function SourceArea(props) {
-    const { pluginList, serviceInstanceConfigMap, onRequest } = props;
+    const { pluginList, serviceInstanceConfigMap } = props;
     const [appFontSize] = useConfig('app_font_size', 16);
     const [sourceText, setSourceText, syncSourceText] = useSyncAtom(sourceTextAtom);
-    const markSubmitted = useSetAtom(submissionAtom);
     const [detectLanguage, setDetectLanguage] = useAtom(detectLanguageAtom);
-    const setDetecting = useSetAtom(slowDetectionAtom);
     const [, setTranslateMode] = useAtom(translateModeAtom);
     const [detectEngine] = useConfig('translate_detect_engine', 'baidu');
     const [incrementalTranslate] = useConfig('incremental_translate', false);
@@ -62,7 +53,6 @@ export default function SourceArea(props) {
 
     const [queue] = useState(createSourceQueue);
     const draft = useRef(sourceText);
-    const lastSelection = useRef(null);
     useEffect(
         () => () => {
             queue.begin();
@@ -74,23 +64,17 @@ export default function SourceArea(props) {
         draft.current = text;
         setSourceText(text);
     };
-    const submit = async (text, trace, mode) => {
+    const submit = async (text, trace) => {
         const live = queue.begin();
-        lastSelection.current = mode ? { live, mode, engine: detectEngine } : null;
         setDetectLanguage('');
         if (!text.trim()) {
             syncSourceText('');
             return;
         }
         syncSourceText(text);
-        // 手动重译、隐藏翻译可能提交完全相同的文字和语种，不能依赖中间的清空触发请求。
-        markSubmitted((id) => id + 1);
         trace?.mark('detect');
-        const stop = indicateSlowDetection(queue.signal, setDetecting);
         const language = await detect(text, detectEngine, queue.signal).catch(() => null);
         if (!live()) return;
-        stop();
-        if (!language) lastSelection.current = null;
         trace?.mark('detected');
         setDetectLanguage(language || 'failed');
     };
@@ -117,7 +101,7 @@ export default function SourceArea(props) {
         return run(base64, languages[recognizeLanguage], { config, utils });
     };
 
-    const handleNewText = async (text, initial, trace, selection) => {
+    const handleNewText = async (text, initial, trace) => {
         const live = queue.begin();
         if (hideWindow && text !== '[INPUT_TRANSLATE]') {
             setReveal(null);
@@ -143,9 +127,9 @@ export default function SourceArea(props) {
             }
             if (!live()) return;
         }
-        const next = selection?.text ?? selectionText(text, draft.current, incrementalTranslate, deleteNewline);
+        const next = selectionText(text, draft.current, incrementalTranslate, deleteNewline);
         updateDraft(next);
-        await submit(next, trace, selection?.mode);
+        await submit(next, trace);
     };
 
     const keyDown = (event) => {
@@ -209,22 +193,14 @@ export default function SourceArea(props) {
         if (request.text === '[IMAGE_TRANSLATE]' && !(pluginList && serviceInstanceConfigMap)) return;
         const initial = received.current === 0;
         received.current = request.id;
-        const selection = prepareSelection(request, draft.current, lastSelection.current, {
-            incremental: incrementalTranslate,
-            joinLines: deleteNewline,
-            hidden: hideWindow,
-            engine: detectEngine,
-        });
-        onRequest(request, selection?.repeat);
-        if (selection?.repeat) return;
+        props.onRequest();
         setTranslateMode(request.mode);
         const trace = beginTrace(request, initial, info);
         if (request.text.trim()) {
-            handleNewText(request.text, initial, trace, selection).finally(() => {
+            handleNewText(request.text, initial, trace).finally(() => {
                 if (request.mode !== 'study') trace?.finish('source_ready');
             });
         } else {
-            lastSelection.current = null;
             trace?.finish('empty');
             setReveal({ focus: false });
         }

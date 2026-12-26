@@ -7,12 +7,12 @@ import { Spacer, Button } from '@nextui-org/react';
 import React, { useState, useEffect, useRef } from 'react';
 import { useAtomValue, useStore } from 'jotai';
 import { listen } from '@tauri-apps/api/event';
-import { invoke } from '@tauri-apps/api/core';
-import { LuLoader2, LuPin, LuX } from 'react-icons/lu';
-import { useTranslation } from 'react-i18next';
+import { LuPin, LuX } from 'react-icons/lu';
 
-import LanguageArea, { sourceLanguageAtom } from './components/LanguageArea';
-import SourceArea, { slowDetectionAtom, sourceTextAtom, translateModeAtom } from './components/SourceArea';
+import LanguageArea from './components/LanguageArea';
+import SourceArea from './components/SourceArea';
+import { translateModeAtom } from './components/SourceArea';
+import { sourceTextAtom } from './components/SourceArea';
 import TargetArea from './components/TargetArea';
 import StudyArea from './components/StudyArea';
 import * as builtinServices from '../../services/translate';
@@ -25,28 +25,7 @@ import { store } from '../../utils/store';
 startupStep('translateModule');
 let resizeTimeout = null;
 
-// 检测状态只更新标题栏，避免每个服务卡片都跟着重绘。
-function DetectionStatus() {
-    const { t } = useTranslation();
-    const sourceLanguage = useAtomValue(sourceLanguageAtom);
-    const detecting = useAtomValue(slowDetectionAtom);
-    if (!detecting || sourceLanguage !== 'auto') return null;
-    return (
-        <span
-            role='status'
-            className='pointer-events-none absolute inset-x-10 flex items-center justify-center gap-1 text-xs text-default-600'
-        >
-            <LuLoader2 className='text-primary motion-safe:animate-spin' />
-            {t('translate.detecting')}
-        </span>
-    );
-}
-
 export default function Translate() {
-    const { t } = useTranslation();
-    const [repeatId, setRepeatId] = useState(0);
-    const scrollRef = useRef(null);
-    const closeTimer = useRef(null);
     const [closeOnBlur] = useConfig('translate_close_on_blur', true);
     const [alwaysOnTop] = useConfig('translate_always_on_top', false);
     const [studyAlwaysOnTop] = useConfig('study_always_on_top', true);
@@ -137,32 +116,25 @@ export default function Translate() {
             reorderVisibleServices(translateServiceInstanceList, visibleKeys, source.index, destination.index)
         );
     };
-    // 旧的失焦事件不能关掉刚收到新划词的窗口。重复划词时保留阅读位置。
-    const onRequest = (request, repeat) => {
-        clearTimeout(closeTimer.current);
-        if (repeat) {
-            if (request.mode === 'quick') setRepeatId(request.id);
-        } else if (scrollRef.current) {
-            scrollRef.current.scrollTop = 0;
-        }
-    };
-
-    // 固定窗口后立即取消已有的延迟关闭，避免切换模式时被上一轮失焦事件关掉。
+    // 收到有效的新请求或固定窗口时，取消上一轮失焦安排的关闭。
+    const cancelPendingClose = useRef(null);
     useEffect(() => {
         if (!closeOnBlur || pinned) return;
-        let active = true;
-        const cancel = () => clearTimeout(closeTimer.current);
+        let timer, active = true;
+        const cancel = () => clearTimeout(timer);
+        cancelPendingClose.current = cancel;
         const listeners = [
             appWindow.listen('tauri://blur', () => {
                 if (!active) return;
                 cancel();
-                closeTimer.current = setTimeout(() => appWindow.close(), 100);
+                timer = setTimeout(() => appWindow.close(), 100);
             }),
             appWindow.listen('tauri://focus', cancel),
             appWindow.listen('tauri://move', cancel),
         ];
         return () => {
             active = false;
+            cancelPendingClose.current = null;
             cancel();
             listeners.forEach((listener) => listener.then((off) => off()));
         };
@@ -282,7 +254,6 @@ export default function Translate() {
                         className={`text-[15px] transition-colors ${pinned ? 'text-primary' : 'text-default-300 hover:text-default-500'}`}
                     />
                 </Button>
-                <DetectionStatus />
                 <Button
                     isIconOnly
                     size='sm'
@@ -297,16 +268,13 @@ export default function Translate() {
                 </Button>
             </div>
             <div className={`${osType === 'Linux' ? 'h-[calc(100vh-30px)]' : 'h-[calc(100vh-28px)]'} px-[10px]`}>
-                <div
-                    ref={scrollRef}
-                    className='h-full overflow-y-auto pr-[6px]'
-                >
+                <div className='h-full overflow-y-auto pr-[6px]'>
                     <div>
                         {
                             <SourceArea
+                                onRequest={() => cancelPendingClose.current?.()}
                                 pluginList={pluginList}
                                 serviceInstanceConfigMap={serviceInstanceConfigMap}
-                                onRequest={onRequest}
                             />
                         }
                         <Spacer y={2} />
@@ -317,19 +285,6 @@ export default function Translate() {
                     </div>
                     {translateMode === 'study' ? (
                         <StudyArea />
-                    ) : pluginList && serviceInstanceConfigMap && !visibleKeys.length ? (
-                        <div className='flex items-center justify-between gap-2 rounded-[14px] bg-content1 p-3'>
-                            <span className='text-sm text-default-600'>{t('translate.no_services')}</span>
-                            <Button
-                                size='sm'
-                                color='primary'
-                                variant='flat'
-                                className='shrink-0 rounded-full'
-                                onPress={() => invoke('open_config_window').catch(() => {})}
-                            >
-                                {t('translate.open_settings')}
-                            </Button>
-                        </div>
                     ) : (
                         <DragDropContext onDragEnd={onDragEnd}>
                             <Droppable
@@ -355,7 +310,6 @@ export default function Translate() {
                                                         <TargetArea
                                                             {...provided.dragHandleProps}
                                                             index={index}
-                                                            repeatId={repeatId}
                                                             name={key}
                                                             translateServiceInstanceList={availableKeys}
                                                             pluginList={pluginList}

@@ -3,11 +3,6 @@
         "common": {
             "ok": "Ok"
         },
-        "translate": {
-            "detecting": "Kjenner att språk…",
-            "no_services": "Slå på ei omsetjingsteneste i innstillingane.",
-            "open_settings": "Opne innstillingar"
-        },
         "services": {
             "translate": {
                 "lingva": {
