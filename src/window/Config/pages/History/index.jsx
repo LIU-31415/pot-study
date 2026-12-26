@@ -18,15 +18,21 @@ import { osType } from '../../../../utils/env';
 import {
     ServiceSourceType,
     ServiceType,
+    getAvailableServiceKeys,
     getServiceName,
     getServiceSouceType,
     whetherAvailableService,
 } from '../../../../utils/service_instance';
 
 export default function History() {
-    const [collectionServiceList] = useConfig('collection_service_list', []);
+    const [collectionKeys] = useConfig('collection_service_list', []);
     const { isOpen, onOpen, onOpenChange } = useDisclosure();
     const [pluginList, setPluginList] = useState(null);
+    const collectionServiceList = getAvailableServiceKeys(
+        collectionKeys,
+        builtinCollectionServices,
+        pluginList?.collection
+    );
     const [selectedItem, setSelectItem] = useState(null);
     const [page, setPage] = useState(1);
     const [total, setTotal] = useState(0);

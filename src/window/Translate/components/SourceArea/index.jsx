@@ -1,7 +1,6 @@
 import { beginTrace, startupStep } from '../../../../features/translate/diagnostics';
 import { info } from '@tauri-apps/plugin-log';
 import { Button, Card, CardBody, CardFooter, Chip, Tooltip } from '@nextui-org/react';
-import { BaseDirectory, readTextFile } from '@tauri-apps/plugin-fs';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { LuVolume2 } from 'react-icons/lu';
@@ -43,7 +42,6 @@ export default function SourceArea(props) {
     const [ttsServiceList] = useConfig('tts_service_list', ['lingva_tts']);
     const [hideWindow] = useConfig('translate_hide_window', false);
     const [hideSource] = useConfig('hide_source', false);
-    const [ttsPluginInfo, setTtsPluginInfo] = useState();
     const [windowType, setWindowType] = useState('[SELECTION_TRANSLATE]');
     const [reveal, setReveal] = useState(null);
     const toastStyle = useToastStyle();
@@ -160,7 +158,8 @@ export default function SourceArea(props) {
             detected = await detect(sourceText, detectEngine);
         }
         if (getServiceSouceType(instanceKey) === ServiceSourceType.PLUGIN) {
-            if (!ttsPluginInfo || !(detected in ttsPluginInfo.language)) {
+            const ttsPluginInfo = pluginList?.tts?.[getServiceName(instanceKey)];
+            if (!ttsPluginInfo?.language || !(detected in ttsPluginInfo.language)) {
                 throw new Error('Language not supported');
             }
             const pluginConfig = serviceInstanceConfigMap[instanceKey];
@@ -224,16 +223,6 @@ export default function SourceArea(props) {
             listening.then((stop) => stop());
         };
     }, [ready, servicesReady, cycle]);
-
-    useEffect(() => {
-        if (ttsServiceList?.length && getServiceSouceType(ttsServiceList[0]) === ServiceSourceType.PLUGIN) {
-            readTextFile(`plugins/tts/${getServiceName(ttsServiceList[0])}/info.json`, {
-                baseDir: BaseDirectory.AppConfig,
-            }).then((infoStr) => {
-                setTtsPluginInfo(JSON.parse(infoStr));
-            });
-        }
-    }, [ttsServiceList]);
 
     // 原文默认只占一行，把空间让给译文；[INPUT_TRANSLATE] 是自己输入的，保持展开
     const sourceForceExpanded = windowType === '[INPUT_TRANSLATE]';

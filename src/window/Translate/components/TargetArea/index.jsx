@@ -18,7 +18,6 @@ import {
     LuRefreshCw,
     LuVolume2,
 } from 'react-icons/lu';
-import { BaseDirectory, readTextFile } from '@tauri-apps/plugin-fs';
 import { sendNotification } from '@tauri-apps/plugin-notification';
 import React, { useEffect, useState, useRef } from 'react';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
@@ -27,7 +26,7 @@ import { semanticColors } from '@nextui-org/theme';
 import toast from 'react-hot-toast';
 import { useTranslation } from 'react-i18next';
 import { addToHistory } from '../../../../features/translate/history';
-import { quickTargetLanguage } from '../../../../features/translate/source';
+import { quickTargetLanguage } from '../../../../features/translate/quick';
 import { useTheme } from 'next-themes';
 import { useAtomValue } from 'jotai';
 import { nanoid } from 'nanoid';
@@ -46,18 +45,19 @@ import { error as logError } from '@tauri-apps/plugin-log';
 import {
     INSTANCE_NAME_CONFIG_KEY,
     ServiceSourceType,
+    getAvailableServiceKeys,
     getDisplayInstanceName,
     getServiceName,
     getServiceSouceType,
     whetherPluginService,
 } from '../../../../utils/service_instance';
 
-
-
 export default function TargetArea(props) {
     const { index, name, translateServiceInstanceList, pluginList, serviceInstanceConfigMap, ...drag } = props;
 
-    const [currentTranslateServiceInstanceKey, setCurrentTranslateServiceInstanceKey] = useState(name);
+    const [selectedKey, setSelectedKey] = useState(name);
+    // 插件列表在窗口打开期间也会刷新，已移除的临时选择回退到卡片本身的服务。
+    const currentTranslateServiceInstanceKey = translateServiceInstanceList.includes(selectedKey) ? selectedKey : name;
     function getInstanceName(instanceKey, serviceNameSupplier) {
         const instanceConfig = serviceInstanceConfigMap[instanceKey] ?? {};
         return getDisplayInstanceName(instanceConfig[INSTANCE_NAME_CONFIG_KEY], serviceNameSupplier);
@@ -67,7 +67,12 @@ export default function TargetArea(props) {
     // 字号不能写在 Tailwind 类名里（运行时插值构建时扫不到），统一用内联样式
     const fontSizeStyle = { fontSize: `${appFontSize}px` };
     const fontSizeSmallStyle = { fontSize: `${appFontSize - 2}px` };
-    const [collectionServiceList] = useConfig('collection_service_list', []);
+    const [collectionKeys] = useConfig('collection_service_list', []);
+    const collectionServiceList = getAvailableServiceKeys(
+        collectionKeys,
+        builtinCollectionServices,
+        pluginList.collection
+    );
     const [ttsServiceList] = useConfig('tts_service_list', ['lingva_tts']);
     const [translateSecondLanguage] = useConfig('translate_second_language', 'en');
     const [historyDisable] = useConfig('history_disable', false);
@@ -86,7 +91,6 @@ export default function TargetArea(props) {
     const [clipboardMonitor] = useConfig('clipboard_monitor', false);
 
     const detectLanguage = useAtomValue(detectLanguageAtom);
-    const [ttsPluginInfo, setTtsPluginInfo] = useState();
     const { t } = useTranslation();
     const textAreaRef = useRef();
     const toastStyle = useToastStyle();
@@ -103,12 +107,18 @@ export default function TargetArea(props) {
     const effectiveTarget = quickTargetLanguage(sourceLanguage, targetLanguage, detectLanguage, translateSecondLanguage);
 
     useEffect(() => {
-        if (sourceText.trim() && autoCopy === 'source' && clipboardMonitor === false && hideWindow !== null) {
+        if (
+            index === 0 &&
+            sourceText.trim() &&
+            autoCopy === 'source' &&
+            clipboardMonitor === false &&
+            hideWindow !== null
+        ) {
             writeText(sourceText).then(() => {
                 if (hideWindow) sendNotification({ title: t('common.write_clipboard'), body: sourceText });
             });
         }
-    }, [sourceText, autoCopy, hideWindow, clipboardMonitor]);
+    }, [index, sourceText, autoCopy, hideWindow, clipboardMonitor]);
 
     useEffect(() => {
         setResult('');
@@ -159,7 +169,7 @@ export default function TargetArea(props) {
                 config,
                 detect: back ? effectiveTarget : source,
                 setResult: (value) => {
-                    if (signal.aborted) return;
+                    if (signal.aborted || value == null) return;
                     setResult(value);
                     setHide(false);
                 },
@@ -177,6 +187,7 @@ export default function TargetArea(props) {
             }
             const value = await run(text.trim(), languages[from], languages[to], options);
             if (signal.aborted) return;
+            if (value == null) throw Error('Empty translation result');
             const translated = typeof value === 'string' ? value.trim() : value;
             setResult(translated);
             if (translated !== '') setHide(false);
@@ -215,22 +226,12 @@ export default function TargetArea(props) {
         }
     }, [result]);
 
-    // refresh tts config
-    useEffect(() => {
-        if (ttsServiceList?.length && getServiceSouceType(ttsServiceList[0]) === ServiceSourceType.PLUGIN) {
-            readTextFile(`plugins/tts/${getServiceName(ttsServiceList[0])}/info.json`, {
-                baseDir: BaseDirectory.AppConfig,
-            }).then((infoStr) => {
-                setTtsPluginInfo(JSON.parse(infoStr));
-            });
-        }
-    }, [ttsServiceList]);
-
     // handle tts speak
     const handleSpeak = async () => {
         if (!ttsServiceList?.length) throw Error('Service unavailable');
         const instanceKey = ttsServiceList[0];
         if (getServiceSouceType(instanceKey) === ServiceSourceType.PLUGIN) {
+            const ttsPluginInfo = pluginList.tts?.[getServiceName(instanceKey)];
             const pluginConfig = serviceInstanceConfigMap[instanceKey];
             if (!ttsPluginInfo?.language || !(resultLanguage in ttsPluginInfo.language)) {
                 throw new Error('Language not supported');
@@ -318,7 +319,7 @@ export default function TargetArea(props) {
                             aria-label='app language'
                             className='max-h-[40vh] overflow-y-auto'
                             onAction={(key) => {
-                                setCurrentTranslateServiceInstanceKey(key);
+                                setSelectedKey(key);
                             }}
                         >
                             {translateServiceInstanceList.map((instanceKey) => {

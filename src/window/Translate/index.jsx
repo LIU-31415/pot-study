@@ -15,6 +15,9 @@ import { translateModeAtom } from './components/SourceArea';
 import { sourceTextAtom } from './components/SourceArea';
 import TargetArea from './components/TargetArea';
 import StudyArea from './components/StudyArea';
+import * as builtinServices from '../../services/translate';
+import { getAvailableServiceKeys } from '../../utils/service_instance';
+import { reorderVisibleServices } from '../../features/translate/quick';
 import { osType } from '../../utils/env';
 import { useConfig } from '../../hooks';
 import { store } from '../../utils/store';
@@ -99,17 +102,19 @@ export default function Translate() {
     }, [translateMode, rememberWindowSize]);
     const [pluginList, setPluginList] = useState(null);
     const [serviceInstanceConfigMap, setServiceInstanceConfigMap] = useState(null);
-    const reorder = (list, startIndex, endIndex) => {
-        const result = Array.from(list);
-        const [removed] = result.splice(startIndex, 1);
-        result.splice(endIndex, 0, removed);
-        return result;
-    };
 
-    const onDragEnd = async (result) => {
-        if (!result.destination) return;
-        const items = reorder(translateServiceInstanceList, result.source.index, result.destination.index);
-        setTranslateServiceInstanceList(items);
+    // 禁用的服务不显示卡片，仍可在下拉菜单中手动选择。
+    const availableKeys = getAvailableServiceKeys(translateServiceInstanceList, builtinServices, pluginList?.translate);
+    const visibleKeys =
+        pluginList && serviceInstanceConfigMap
+            ? availableKeys.filter((key) => serviceInstanceConfigMap[key]?.enable ?? true)
+            : [];
+
+    const onDragEnd = ({ source, destination }) => {
+        if (!destination || source.index === destination.index) return;
+        setTranslateServiceInstanceList(
+            reorderVisibleServices(translateServiceInstanceList, visibleKeys, source.index, destination.index)
+        );
     };
     // 固定窗口后立即取消已有的延迟关闭，避免切换模式时被上一轮失焦事件关掉。
     useEffect(() => {
@@ -287,45 +292,30 @@ export default function Translate() {
                                         ref={provided.innerRef}
                                         {...provided.droppableProps}
                                     >
-                                        {pluginList &&
-                                            translateServiceInstanceList !== null &&
-                                            serviceInstanceConfigMap !== null &&
-                                            translateServiceInstanceList.map((serviceInstanceKey, index) => {
-                                                const config = serviceInstanceConfigMap[serviceInstanceKey] ?? {};
-                                                const enable = config['enable'] ?? true;
-
-                                                const available =
-                                                    !serviceInstanceKey.startsWith('plugin') ||
-                                                    pluginList.translate[serviceInstanceKey.split('@')[0]];
-                                                return enable && available ? (
-                                                    <Draggable
-                                                        key={serviceInstanceKey}
-                                                        draggableId={serviceInstanceKey}
-                                                        index={index}
+                                        {visibleKeys.map((key, index) => (
+                                            <Draggable
+                                                key={key}
+                                                draggableId={key}
+                                                index={index}
+                                            >
+                                                {(provided) => (
+                                                    <div
+                                                        ref={provided.innerRef}
+                                                        {...provided.draggableProps}
                                                     >
-                                                        {(provided) => (
-                                                            <div
-                                                                ref={provided.innerRef}
-                                                                {...provided.draggableProps}
-                                                            >
-                                                                <TargetArea
-                                                                    {...provided.dragHandleProps}
-                                                                    index={index}
-                                                                    name={serviceInstanceKey}
-                                                                    translateServiceInstanceList={
-                                                                        translateServiceInstanceList
-                                                                    }
-                                                                    pluginList={pluginList}
-                                                                    serviceInstanceConfigMap={serviceInstanceConfigMap}
-                                                                />
-                                                                <Spacer y={3} />
-                                                            </div>
-                                                        )}
-                                                    </Draggable>
-                                                ) : (
-                                                    <></>
-                                                );
-                                            })}
+                                                        <TargetArea
+                                                            {...provided.dragHandleProps}
+                                                            index={index}
+                                                            name={key}
+                                                            translateServiceInstanceList={availableKeys}
+                                                            pluginList={pluginList}
+                                                            serviceInstanceConfigMap={serviceInstanceConfigMap}
+                                                        />
+                                                        <Spacer y={3} />
+                                                    </div>
+                                                )}
+                                            </Draggable>
+                                        ))}
                                     </div>
                                 )}
                             </Droppable>

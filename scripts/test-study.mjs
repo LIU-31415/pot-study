@@ -1,8 +1,9 @@
 import { beginTrace, claimTrace, traceCommit } from '../src/features/translate/diagnostics.js';
 import test from 'node:test';
-import { createSourceQueue, quickTargetLanguage, selectionText } from '../src/features/translate/source.js';
+import { createSourceQueue, selectionText } from '../src/features/translate/source.js';
 import assert from 'node:assert/strict';
 import { batches, cacheKey, createCache, sameSentenceGroup, numberedStream, markdown, runBatches } from '../src/features/study/engine.js';
+import { quickTargetLanguage, reorderVisibleServices } from '../src/features/translate/quick.js';
 import { readOpenAIStream } from '../src/features/translate/stream.js';
 
 const sentences = (n) => Array.from({ length: n }, (_, i) => String(i));
@@ -195,6 +196,14 @@ test('quick translation waits for detection only in automatic mode and uses the 
     assert.equal(target('fr'), 'zh_cn');
     assert.equal(target('failed'), 'zh_cn');
     assert.equal(quickTargetLanguage('fr', 'zh_cn', '', null), 'zh_cn');
+});
+
+test('reordering translation cards preserves unavailable and disabled service slots', () => {
+    const keys = ['pluginMissing@1', 'openai@a', 'disabled', 'openai@b', 'bing'];
+    const visible = ['openai@a', 'openai@b', 'bing'];
+    const reordered = reorderVisibleServices(keys, visible, 2, 0);
+    assert.deepEqual(reordered, ['pluginMissing@1', 'bing', 'disabled', 'openai@a', 'openai@b']);
+    assert.deepEqual(reorderVisibleServices(reordered, ['bing', 'openai@a', 'openai@b'], 0, 2), keys);
 });
 
 test('late OCR and detection are invalidated by the next input', async () => {
