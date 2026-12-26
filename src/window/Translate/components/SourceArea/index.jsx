@@ -78,14 +78,14 @@ export default function SourceArea(props) {
         trace?.mark('detected');
         setDetectLanguage(language || 'failed');
     };
-    const changeSourceText = (text, input) => {
+    const changeSourceText = (text, composing = false) => {
+        queue.begin();
         updateDraft(text);
         setDetectLanguage('');
+        // 手选源语言时不会等检测结果，编辑期间也要取消旧翻译，避免误写剪贴板和历史。
         const empty = !text.trim();
-        // 动态输入开始时就撤回旧原文，手选源语言时也不能让旧译文覆盖剪贴板。
         if (empty || dynamicTranslate) syncSourceText('');
-        if (!empty && dynamicTranslate) queue.scheduleInput(() => submit(text), input);
-        else queue.begin();
+        if (!empty && dynamicTranslate && !composing) queue.delay(() => submit(text), 1000);
     };
 
     const recognizeImage = async () => {
@@ -138,7 +138,7 @@ export default function SourceArea(props) {
         if (event.nativeEvent.isComposing) return;
         if (event.key === 'Enter' && !event.shiftKey) {
             event.preventDefault();
-            if (!queue.pasteSubmitted) submit(sourceText);
+            submit(sourceText);
         } else if (event.key === 'Escape') {
             appWindow.close();
         } else if (event.altKey && event.shiftKey && event.code === 'KeyU') {
@@ -349,7 +349,7 @@ export default function SourceArea(props) {
                         onKeyDown={keyDown}
                         onCompositionStart={() => queue.begin()}
                         onCompositionEnd={(e) => changeSourceText(e.currentTarget.value)}
-                        onChange={(e) => changeSourceText(e.currentTarget.value, e.nativeEvent)}
+                        onChange={(e) => changeSourceText(e.currentTarget.value, e.nativeEvent.isComposing)}
                     />
                 </CardBody>
 
