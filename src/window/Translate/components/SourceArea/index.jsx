@@ -193,6 +193,7 @@ export default function SourceArea(props) {
         if (request.text === '[IMAGE_TRANSLATE]' && !(pluginList && serviceInstanceConfigMap)) return;
         const initial = received.current === 0;
         received.current = request.id;
+        props.onRequest();
         setTranslateMode(request.mode);
         const trace = beginTrace(request, initial, info);
         if (request.text.trim()) {
