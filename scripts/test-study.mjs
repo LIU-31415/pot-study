@@ -330,18 +330,57 @@ test('reordering translation cards preserves unavailable and disabled service sl
     assert.deepEqual(reorderVisibleServices(reordered, ['bing', 'openai@a', 'openai@b'], 0, 2), keys);
 });
 
-test('late OCR and detection are invalidated by the next input', async () => {
+test('late OCR and detection are invalidated by the next input', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const queue = createSourceQueue();
     const ocr = queue.begin();
     const detect = queue.begin();
     assert.equal(ocr(), false);
     assert.equal(detect(), true);
     let calls = 0;
-    queue.delay(() => calls++, 1);
+    queue.scheduleInput(() => calls++);
     assert.equal(detect(), false);
     queue.begin();
-    await new Promise((r) => setTimeout(r, 10));
+    t.mock.timers.tick(1000);
     assert.equal(calls, 0);
+});
+
+test('dynamic translation starts sooner on paste and lets edits or Enter cancel it', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const queue = createSourceQueue();
+    const calls = [];
+    const paste = () => queue.scheduleInput(() => calls.push('paste'), { inputType: 'insertFromPaste' });
+    paste();
+    t.mock.timers.tick(199);
+    assert.deepEqual(calls, []);
+    assert.equal(queue.pasteSubmitted, false);
+    t.mock.timers.tick(1);
+    assert.deepEqual(calls, ['paste']);
+    assert.equal(queue.pasteSubmitted, true);
+    t.mock.timers.tick(800);
+    assert.equal(queue.pasteSubmitted, false);
+    paste();
+    queue.scheduleInput(() => calls.push('edit'), { inputType: 'insertText' });
+    t.mock.timers.tick(999);
+    assert.deepEqual(calls, ['paste']);
+    t.mock.timers.tick(1);
+    paste();
+    queue.begin();
+    t.mock.timers.tick(1000);
+    assert.deepEqual(calls, ['paste', 'edit']);
+});
+
+test('an IME draft cancels pending input and waits for composition to finish', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const queue = createSourceQueue();
+    const calls = [];
+    queue.scheduleInput(() => calls.push('old'));
+    queue.scheduleInput(() => calls.push('ni'), { isComposing: true });
+    t.mock.timers.tick(2000);
+    assert.deepEqual(calls, []);
+    queue.scheduleInput(() => calls.push('你'));
+    t.mock.timers.tick(1000);
+    assert.deepEqual(calls, ['你']);
 });
 
 test('incremental text preserves earlier input and joins PDF line breaks', () => {

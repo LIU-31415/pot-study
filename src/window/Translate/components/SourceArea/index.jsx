@@ -78,12 +78,14 @@ export default function SourceArea(props) {
         trace?.mark('detected');
         setDetectLanguage(language || 'failed');
     };
-    const changeSourceText = (text) => {
-        queue.begin();
+    const changeSourceText = (text, input) => {
         updateDraft(text);
         setDetectLanguage('');
-        if (!text.trim()) syncSourceText('');
-        else if (dynamicTranslate) queue.delay(() => submit(text), 1000);
+        const empty = !text.trim();
+        // 动态输入开始时就撤回旧原文，手选源语言时也不能让旧译文覆盖剪贴板。
+        if (empty || dynamicTranslate) syncSourceText('');
+        if (!empty && dynamicTranslate) queue.scheduleInput(() => submit(text), input);
+        else queue.begin();
     };
 
     const recognizeImage = async () => {
@@ -107,7 +109,7 @@ export default function SourceArea(props) {
             setReveal(null);
             appWindow.hide();
         } else if (initial || text === '[INPUT_TRANSLATE]') {
-            setReveal({ focus: true });
+            setReveal({ focus: true, input: text === '[INPUT_TRANSLATE]' });
         }
         setDetectLanguage('');
         syncSourceText('');
@@ -136,7 +138,7 @@ export default function SourceArea(props) {
         if (event.nativeEvent.isComposing) return;
         if (event.key === 'Enter' && !event.shiftKey) {
             event.preventDefault();
-            submit(sourceText);
+            if (!queue.pasteSubmitted) submit(sourceText);
         } else if (event.key === 'Escape') {
             appWindow.close();
         } else if (event.altKey && event.shiftKey && event.code === 'KeyU') {
@@ -248,6 +250,7 @@ export default function SourceArea(props) {
         if (!reveal) return;
         appWindow.show();
         if (reveal.focus) appWindow.setFocus();
+        if (reveal.input) textAreaRef.current?.focus({ preventScroll: true });
     }, [reveal]);
 
     const transformVarName = function (str) {
@@ -344,10 +347,9 @@ export default function SourceArea(props) {
                         style={{ fontSize: `${appFontSize}px` }}
                         value={sourceText}
                         onKeyDown={keyDown}
-                        onChange={(e) => {
-                            const v = e.target.value;
-                            changeSourceText(v);
-                        }}
+                        onCompositionStart={() => queue.begin()}
+                        onCompositionEnd={(e) => changeSourceText(e.currentTarget.value)}
+                        onChange={(e) => changeSourceText(e.currentTarget.value, e.nativeEvent)}
                     />
                 </CardBody>
 
