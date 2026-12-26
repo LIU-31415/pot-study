@@ -261,7 +261,7 @@ export default function StudyArea() {
         studyModelMap !== null
     );
 
-    const runTranslate = async ({ trace, refresh = false } = {}) => {
+    const runTranslate = async ({ trace = null, refresh = false }) => {
         if (!ready) return;
         // 上一轮还在跑就取消掉，避免旧流继续占内存
         abortRef.current?.abort();

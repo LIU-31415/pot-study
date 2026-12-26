@@ -95,7 +95,7 @@ export default function TargetArea(props) {
     const textAreaRef = useRef();
     const toastStyle = useToastStyle();
     const speak = useVoice();
-    const theme = useTheme();
+    const { resolvedTheme } = useTheme();
 
     useEffect(() => {
         if (error) {
@@ -356,7 +356,7 @@ export default function TargetArea(props) {
                     </Dropdown>
                     <PulseLoader
                         loading={isLoading}
-                        color={theme === 'dark' ? semanticColors.dark.default[400] : semanticColors.light.default[300]}
+                        color={resolvedTheme === 'dark' ? semanticColors.dark.default[400] : semanticColors.light.default[300]}
                         size={5}
                         cssOverride={{
                             display: 'inline-block',
