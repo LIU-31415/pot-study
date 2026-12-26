@@ -44,7 +44,18 @@ export function whetherAvailableService(
     serviceInstanceKey: string,
     availableServices: Record<ServiceSourceType, Record<string, any>>
 ) {
+    if (typeof serviceInstanceKey !== 'string') return false;
     const serviceSourceType = getServiceSouceType(serviceInstanceKey);
     const serviceName = getServiceName(serviceInstanceKey);
-    return availableServices[serviceSourceType]?.[serviceName] !== undefined;
+    return availableServices[serviceSourceType]?.[serviceName] != null;
+}
+
+// 只过滤展示列表，插件暂时不可用时保留用户配置和实例顺序。
+export function getAvailableServiceKeys(
+    keys: string[] | null,
+    builtins: Record<string, unknown>,
+    plugins: Record<string, unknown> = {}
+) {
+    const services = { [ServiceSourceType.BUILDIN]: builtins, [ServiceSourceType.PLUGIN]: plugins };
+    return (keys ?? []).filter((key) => whetherAvailableService(key, services));
 }

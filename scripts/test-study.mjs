@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createSourceQueue, selectionText } from '../src/features/translate/source.js';
 import assert from 'node:assert/strict';
 import { batches, cacheKey, createCache, sameSentenceGroup, numberedStream, markdown, runBatches } from '../src/features/study/engine.js';
+import { quickTargetLanguage, reorderVisibleServices } from '../src/features/translate/quick.js';
 import { readOpenAIStream } from '../src/features/translate/stream.js';
 
 const sentences = (n) => Array.from({ length: n }, (_, i) => String(i));
@@ -48,8 +49,31 @@ test('error and missing rows are never cached', async () => {
             },
         });
         assert.equal(result, null);
+        assert.equal(rows[0].dst, fail ? '' : 'partial');
+        assert.equal(rows[0].error, fail ? 'error' : '');
         assert.equal(rows[1].error, 'error');
         assert.equal(rows[30].dst, 'translated 30');
+    }
+});
+
+test('failed streams cannot leak partial translations into either Markdown format', async () => {
+    let rows;
+    await runBatches({
+        ...options,
+        sentences: sentences(31),
+        publish: (r) => (rows = r),
+        request: async (items, send) => {
+            if (items[0] === '0') {
+                send('1. incomplete_');
+                throw Error('stream interrupted');
+            }
+            send(translate(items));
+        },
+    });
+    for (const mode of ['both', 'target']) {
+        const output = markdown(rows, mode);
+        assert.doesNotMatch(output, /incomplete/);
+        assert.match(output, /translated 30/);
     }
 });
 
@@ -162,6 +186,24 @@ test('1000 sentences need 50 calls but not 50 full list updates', async () => {
     assert.equal(frames.length, 3);
     assert.equal(result[999].dst, 'translated 999');
     assert.deepEqual(result, frames.at(-1));
+});
+
+test('quick translation waits for detection only in automatic mode and uses the effective target', () => {
+    const target = (detected, second = 'en') => quickTargetLanguage('auto', 'zh_cn', detected, second);
+    assert.equal(target(''), null);
+    assert.equal(target('zh_cn', null), null);
+    assert.equal(target('zh_cn'), 'en');
+    assert.equal(target('fr'), 'zh_cn');
+    assert.equal(target('failed'), 'zh_cn');
+    assert.equal(quickTargetLanguage('fr', 'zh_cn', '', null), 'zh_cn');
+});
+
+test('reordering translation cards preserves unavailable and disabled service slots', () => {
+    const keys = ['pluginMissing@1', 'openai@a', 'disabled', 'openai@b', 'bing'];
+    const visible = ['openai@a', 'openai@b', 'bing'];
+    const reordered = reorderVisibleServices(keys, visible, 2, 0);
+    assert.deepEqual(reordered, ['pluginMissing@1', 'bing', 'disabled', 'openai@a', 'openai@b']);
+    assert.deepEqual(reorderVisibleServices(reordered, ['bing', 'openai@a', 'openai@b'], 0, 2), keys);
 });
 
 test('late OCR and detection are invalidated by the next input', async () => {

@@ -80,7 +80,7 @@ export default function LanguageArea() {
                                 setSourceLanguage(targetLanguage);
                                 setTargetLanguage(oldSourceLanguage);
                             } else {
-                                if (detectLanguage !== '') {
+                                if (detectLanguage && detectLanguage !== 'failed') {
                                     if (targetLanguage === translateTargetLanguage) {
                                         setTargetLanguage(detectLanguage);
                                     } else {

@@ -15,6 +15,9 @@ import { translateModeAtom } from './components/SourceArea';
 import { sourceTextAtom } from './components/SourceArea';
 import TargetArea from './components/TargetArea';
 import StudyArea from './components/StudyArea';
+import * as builtinServices from '../../services/translate';
+import { getAvailableServiceKeys } from '../../utils/service_instance';
+import { reorderVisibleServices } from '../../features/translate/quick';
 import { osType } from '../../utils/env';
 import { useConfig } from '../../hooks';
 import { store } from '../../utils/store';
@@ -61,70 +64,61 @@ export default function Translate() {
     const [ttsServiceInstanceList] = useConfig('tts_service_list', ['lingva_tts']);
     const [collectionServiceInstanceList] = useConfig('collection_service_list', []);
     const [hideLanguage] = useConfig('hide_language', false);
-    const [pined, setPined] = useState(false);
-    const autoPinedRef = useRef(false);
-    const manualPinedRef = useRef(false);
-    const globalPinedRef = useRef(false);
+    const [pinned, setPinned] = useState(false);
+    const manualPin = useRef(null);
     const prevModeRef = useRef(translateMode);
+    const defaultPin = translateMode === 'study' ? studyAlwaysOnTop : alwaysOnTop;
 
-    // 学习模式是否自动置顶由独立设置控制，普通翻译窗口的置顶状态不直接继承。
+    // 手动置顶跨模式保留。手动取消后，直到切换模式或修改当前模式的设置才重新应用默认值。
     useEffect(() => {
-        if (translateMode !== 'study') return;
-        const syncPin = () => {
-            if (atoms.get(translateModeAtom) !== 'study') return;
-            if (studyAlwaysOnTop && atoms.get(sourceTextAtom)) {
-                if (!pined) {
-                    autoPinedRef.current = true;
-                    appWindow.setAlwaysOnTop(true);
-                    setPined(true);
-                }
-                return;
-            }
-            if (!studyAlwaysOnTop && !manualPinedRef.current && (autoPinedRef.current || globalPinedRef.current)) {
-                appWindow.setAlwaysOnTop(false);
-                setPined(false);
-                autoPinedRef.current = false;
-                globalPinedRef.current = false;
-            }
-        };
-        syncPin();
-        return atoms.sub(sourceTextAtom, syncPin);
-    }, [atoms, translateMode, pined, studyAlwaysOnTop]);
+        if (defaultPin === null || manualPin.current === true) return;
+        manualPin.current = null;
+        if (translateMode !== 'study' || !defaultPin || atoms.get(sourceTextAtom)) {
+            setPinned(defaultPin);
+            return;
+        }
+
+        // 空白学习窗口等首次提交原文，之后的划词不再覆盖用户的操作。
+        setPinned(false);
+        const stop = atoms.sub(sourceTextAtom, () => {
+            if (atoms.get(translateModeAtom) !== 'study' || !atoms.get(sourceTextAtom)) return;
+            stop();
+            if (manualPin.current === null) setPinned(true);
+        });
+        return stop;
+    }, [atoms, translateMode, defaultPin]);
+
+    useEffect(() => {
+        appWindow.setAlwaysOnTop(pinned);
+    }, [pinned]);
 
     useEffect(() => {
         const prevMode = prevModeRef.current;
         prevModeRef.current = translateMode;
 
         if (translateMode === 'study' && prevMode !== 'study') applyModeSize('study');
-        if (translateMode !== 'study' && prevMode === 'study') {
-            // 尺寸跟着模式走，与钉住状态无关：
-            // 之前手动钉住后进学习模式，这里会因为 autoPined 为 false 而不恢复尺寸
-            applyModeSize('quick');
-            if (autoPinedRef.current) {
-                appWindow.setAlwaysOnTop(false);
-                setPined(false);
-                autoPinedRef.current = false;
-            }
-        }
+        if (translateMode !== 'study' && prevMode === 'study') applyModeSize('quick');
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [translateMode, rememberWindowSize]);
     const [pluginList, setPluginList] = useState(null);
     const [serviceInstanceConfigMap, setServiceInstanceConfigMap] = useState(null);
-    const reorder = (list, startIndex, endIndex) => {
-        const result = Array.from(list);
-        const [removed] = result.splice(startIndex, 1);
-        result.splice(endIndex, 0, removed);
-        return result;
-    };
 
-    const onDragEnd = async (result) => {
-        if (!result.destination) return;
-        const items = reorder(translateServiceInstanceList, result.source.index, result.destination.index);
-        setTranslateServiceInstanceList(items);
+    // 禁用的服务不显示卡片，仍可在下拉菜单中手动选择。
+    const availableKeys = getAvailableServiceKeys(translateServiceInstanceList, builtinServices, pluginList?.translate);
+    const visibleKeys =
+        pluginList && serviceInstanceConfigMap
+            ? availableKeys.filter((key) => serviceInstanceConfigMap[key]?.enable ?? true)
+            : [];
+
+    const onDragEnd = ({ source, destination }) => {
+        if (!destination || source.index === destination.index) return;
+        setTranslateServiceInstanceList(
+            reorderVisibleServices(translateServiceInstanceList, visibleKeys, source.index, destination.index)
+        );
     };
     // 固定窗口后立即取消已有的延迟关闭，避免切换模式时被上一轮失焦事件关掉。
     useEffect(() => {
-        if (!closeOnBlur || pined) return;
+        if (!closeOnBlur || pinned) return;
         let timer, active = true;
         const cancel = () => clearTimeout(timer);
         const listeners = [
@@ -141,25 +135,7 @@ export default function Translate() {
             cancel();
             listeners.forEach((listener) => listener.then((off) => off()));
         };
-    }, [closeOnBlur, pined]);
-    // 是否默认置顶
-    useEffect(() => {
-        if (alwaysOnTop !== null && translateMode !== 'study' && alwaysOnTop) {
-            appWindow.setAlwaysOnTop(true);
-            setPined(true);
-            globalPinedRef.current = true;
-        } else if (
-            alwaysOnTop !== null &&
-            !alwaysOnTop &&
-            translateMode !== 'study' &&
-            globalPinedRef.current &&
-            !manualPinedRef.current
-        ) {
-            appWindow.setAlwaysOnTop(false);
-            setPined(false);
-            globalPinedRef.current = false;
-        }
-    }, [alwaysOnTop, translateMode]);
+    }, [closeOnBlur, pinned]);
     // 保存窗口大小
     useEffect(() => {
         if (rememberWindowSize !== null && rememberWindowSize) {
@@ -267,22 +243,12 @@ export default function Translate() {
                     disableAnimation
                     className='my-auto bg-transparent rounded-full'
                     onPress={() => {
-                        if (pined) {
-                            appWindow.setAlwaysOnTop(false);
-                            // 用户手动取消钉住，清掉自动标记
-                            autoPinedRef.current = false;
-                            manualPinedRef.current = false;
-                            globalPinedRef.current = false;
-                        } else {
-                            appWindow.setAlwaysOnTop(true);
-                            manualPinedRef.current = true;
-                            globalPinedRef.current = false;
-                        }
-                        setPined(!pined);
+                        manualPin.current = !pinned;
+                        setPinned(!pinned);
                     }}
                 >
                     <LuPin
-                        className={`text-[15px] transition-colors ${pined ? 'text-primary' : 'text-default-300 hover:text-default-500'}`}
+                        className={`text-[15px] transition-colors ${pinned ? 'text-primary' : 'text-default-300 hover:text-default-500'}`}
                     />
                 </Button>
                 <Button
@@ -326,45 +292,30 @@ export default function Translate() {
                                         ref={provided.innerRef}
                                         {...provided.droppableProps}
                                     >
-                                        {pluginList &&
-                                            translateServiceInstanceList !== null &&
-                                            serviceInstanceConfigMap !== null &&
-                                            translateServiceInstanceList.map((serviceInstanceKey, index) => {
-                                                const config = serviceInstanceConfigMap[serviceInstanceKey] ?? {};
-                                                const enable = config['enable'] ?? true;
-
-                                                const available =
-                                                    !serviceInstanceKey.startsWith('plugin') ||
-                                                    pluginList.translate[serviceInstanceKey.split('@')[0]];
-                                                return enable && available ? (
-                                                    <Draggable
-                                                        key={serviceInstanceKey}
-                                                        draggableId={serviceInstanceKey}
-                                                        index={index}
+                                        {visibleKeys.map((key, index) => (
+                                            <Draggable
+                                                key={key}
+                                                draggableId={key}
+                                                index={index}
+                                            >
+                                                {(provided) => (
+                                                    <div
+                                                        ref={provided.innerRef}
+                                                        {...provided.draggableProps}
                                                     >
-                                                        {(provided) => (
-                                                            <div
-                                                                ref={provided.innerRef}
-                                                                {...provided.draggableProps}
-                                                            >
-                                                                <TargetArea
-                                                                    {...provided.dragHandleProps}
-                                                                    index={index}
-                                                                    name={serviceInstanceKey}
-                                                                    translateServiceInstanceList={
-                                                                        translateServiceInstanceList
-                                                                    }
-                                                                    pluginList={pluginList}
-                                                                    serviceInstanceConfigMap={serviceInstanceConfigMap}
-                                                                />
-                                                                <Spacer y={3} />
-                                                            </div>
-                                                        )}
-                                                    </Draggable>
-                                                ) : (
-                                                    <></>
-                                                );
-                                            })}
+                                                        <TargetArea
+                                                            {...provided.dragHandleProps}
+                                                            index={index}
+                                                            name={key}
+                                                            translateServiceInstanceList={availableKeys}
+                                                            pluginList={pluginList}
+                                                            serviceInstanceConfigMap={serviceInstanceConfigMap}
+                                                        />
+                                                        <Spacer y={3} />
+                                                    </div>
+                                                )}
+                                            </Draggable>
+                                        ))}
                                     </div>
                                 )}
                             </Droppable>

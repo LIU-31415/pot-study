@@ -246,17 +246,23 @@ export default function StudyArea() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [menuOpen]);
 
-    // 实际目标语言：源语言自动、检测结果与目标语言相同时改用第二语言，
-    // 否则中文输入会「翻译」成中文。缓存键必须用这个值，
-    // 否则改了第二语言还会命中旧语言的译文。
-    const computeTarget = (srcLang, tgtLang, detected) => {
-        if (srcLang === 'auto' && (!detected || detected === 'failed' || tgtLang === detected)) {
-            return secondLanguage;
-        }
-        return tgtLang;
-    };
+    // 检测结果与目标语言相同时改用第二语言，缓存也按实际目标区分。
+    const effectiveTarget =
+        sourceLanguage === 'auto' && (detectLanguage === 'failed' || targetLanguage === detectLanguage)
+            ? secondLanguage
+            : targetLanguage;
+    const ready = Boolean(
+        sourceText.trim() &&
+        sourceLanguage &&
+        effectiveTarget &&
+        (sourceLanguage !== 'auto' || detectLanguage) &&
+        name &&
+        studyServiceId !== null &&
+        studyModelMap !== null
+    );
 
-    const runTranslate = async (sentences, trace) => {
+    const runTranslate = async ({ trace = null, refresh = false }) => {
+        if (!ready) return;
         // 上一轮还在跑就取消掉，避免旧流继续占内存
         abortRef.current?.abort();
         // 冻结这一轮的配置：翻译途中切模型不能让后续批次改用新模型，
@@ -268,9 +274,9 @@ export default function StudyArea() {
             model: act?.model,
             reasoningEffort: act?.reasoningEffort,
         };
-        const effectiveTarget = computeTarget(sourceLanguage, targetLanguage, detectLanguage);
         const cacheKey = makeCacheKey(act, sourceText, sourceLanguage, effectiveTarget);
-        const cached = touchCache(cacheKey);
+        // 手动重译必须发起新请求，只有完整成功后才替换之前的缓存。
+        const cached = refresh ? undefined : touchCache(cacheKey);
         if (cached) {
             // 这段文字已经用这个模型翻过：直接展示，不发请求
             runId.current++;
@@ -290,6 +296,7 @@ export default function StudyArea() {
         setIsLoading(true);
         setModelChanged(false);
 
+        const sentences = splitSentences(sourceText);
         const count = batches(sentences.length).length;
         setBatchInfo(count > 1 ? t('translate.study_batches', { n: count }) : '');
         const request = async (items, setResult) => {
@@ -348,6 +355,7 @@ export default function StudyArea() {
                 const cur = activeRef.current;
                 const sameConfig =
                     cur?.id === act?.id &&
+                    cur?.url === snapshot.url &&
                     cur?.model === snapshot.model &&
                     (cur?.reasoningEffort ?? '') === (snapshot.reasoningEffort ?? '');
                 if (sameConfig) setModelChanged(false);
@@ -361,13 +369,8 @@ export default function StudyArea() {
     // 换模型或换服务时，这段文字要是用新选的模型翻过，直接切过去看，不发请求
     useEffect(() => {
         const act = activeRef.current;
-        if (!act?.model || !pairsRef.current.length) return;
-        const key = makeCacheKey(
-            act,
-            sourceText,
-            sourceLanguage,
-            computeTarget(sourceLanguage, targetLanguage, detectLanguage)
-        );
+        if (!ready || !act?.model || !pairsRef.current.length) return;
+        const key = makeCacheKey(act, sourceText, sourceLanguage, effectiveTarget);
         const cached = touchCache(key);
         if (cached) {
             // 切过去的同时要把上一个模型的任务收尾，否则 spinner 会一直转
@@ -383,7 +386,7 @@ export default function StudyArea() {
             setModelChanged(true);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [active?.id, active?.model, active?.reasoningEffort]);
+    }, [active?.id, active?.url, active?.model, active?.reasoningEffort]);
 
     // 删掉服务后把它的模型列表和已拉标记一起清掉，
     // 否则反复增删会在内存里留下一堆没人用的数组
@@ -406,55 +409,23 @@ export default function StudyArea() {
     }, [serviceKey]);
 
     useEffect(() => {
-        if (!sourceText || !sourceText.trim()) {
-            // 让在途请求失效，避免旧译文被写回
-            runId.current++;
-            setPairs([]);
-            setSelected(new Set());
-            setIsLoading(false);
-            setBatchInfo('');
-            return undefined;
-        }
-        if (
-            !sourceLanguage ||
-            !targetLanguage ||
-            !name ||
-            !secondLanguage ||
-            studyServiceId === null ||
-            studyModelMap === null
-        )
-            return undefined;
-        // 源语言是 auto 时必须等检测结果：没检测出来就往下走，
-        // to 会算成当前目标语言（中文），结果变成「中文改写中文」
-        if (sourceLanguage === 'auto' && !detectLanguage) return undefined;
-        const sentences = splitSentences(sourceText);
-        if (sentences.length === 0) {
-            runId.current++;
-            setPairs([]);
-            setSelected(new Set());
-            setIsLoading(false);
-            setBatchInfo('');
-            return undefined;
-        }
         setSelected(new Set());
-        runTranslate(sentences, claimTrace());
-        // 组件卸载（切回快捷模式）或在依赖变化时让在途批次失效，
-        // 否则剩下的批次还会继续发请求，白烧 token
+        if (!ready) {
+            // 新原文等待检测或服务尚未就绪时，不能让上一段结果继续显示、重译或导出。
+            setPairs([]);
+            setIsLoading(false);
+            setBatchInfo('');
+            setModelChanged(false);
+            return;
+        }
+        runTranslate({ trace: claimTrace() });
         return () => {
             abortRef.current?.abort();
             runId.current++;
         };
-        // 依赖里不放 name / active?.model：换服务或换模型不自动重译，
-        // 只把重译按钮变色提醒，避免用户没注意时白花 token
+        // 仅依赖服务是否就绪，切换服务或模型本身不自动消费额度。
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [
-        sourceText,
-        sourceLanguage,
-        targetLanguage,
-        Boolean(name && studyServiceId !== null && studyModelMap !== null),
-        sourceLanguage === 'auto' ? detectLanguage : null,
-        secondLanguage,
-    ]);
+    }, [sourceText, sourceLanguage, effectiveTarget, ready]);
 
     const serviceLabel = active?.name || '-';
     const modelLabel = active?.model || '';
@@ -488,6 +459,7 @@ export default function StudyArea() {
     // 当前选的模型和上次实际翻的不是同一个：提示重译，但不自动发请求
 
     // 导出：选中了就只导选中的，没选就导全部
+    const canExport = !isLoading && pairs.some((p, i) => p.dst && (!selected.size || selected.has(i)));
     const buildMarkdown = (items) => markdown(items, copyModeRef.current);
 
     const exportItems = () => {
@@ -718,6 +690,7 @@ export default function StudyArea() {
                                 variant='light'
                                 size='sm'
                                 className='rounded-full'
+                                isDisabled={!canExport}
                                 onPress={handleCopy}
                             >
                                 {copied ? (
@@ -739,6 +712,7 @@ export default function StudyArea() {
                                 variant='light'
                                 size='sm'
                                 className='rounded-full'
+                                isDisabled={!canExport}
                                 onPress={handleSave}
                             >
                                 <LuDownload className='text-[15px]' />
@@ -759,10 +733,8 @@ export default function StudyArea() {
                                 color={modelChanged ? 'primary' : 'default'}
                                 size='sm'
                                 className='rounded-full'
-                                onPress={() => {
-                                    const sentences = pairs.map((p) => p.src);
-                                    if (sentences.length) runTranslate(sentences);
-                                }}
+                                isDisabled={!ready}
+                                onPress={() => runTranslate({ refresh: true })}
                             >
                                 <LuRefreshCw className='text-[15px]' />
                             </Button>
