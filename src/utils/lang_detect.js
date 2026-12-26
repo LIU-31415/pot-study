@@ -1,10 +1,10 @@
-import { fetch, Body } from '../infrastructure/http';
+import { fetch, Body } from '../infrastructure/http.js';
 import { invoke } from '@tauri-apps/api/core';
-import { store } from './store';
+import { store } from './store.js';
 import { v4 as uuidv4 } from 'uuid';
 
 // https://fanyi-api.baidu.com/product/113
-async function baidu_detect(text) {
+async function baidu_detect(text, signal) {
     const lang_map = {
         zh: 'zh_cn',
         cht: 'zh_tw',
@@ -30,6 +30,7 @@ async function baidu_detect(text) {
         ukr: 'uk'
     };
     let res = await fetch('https://fanyi.baidu.com/langdetect', {
+        signal,
         method: 'POST',
         headers: {
             'Content-Type': 'application/x-www-form-urlencoded',
@@ -48,7 +49,7 @@ async function baidu_detect(text) {
 }
 // 腾讯只支持这么多语言
 // https://cloud.tencent.com/document/product/551/15619
-async function tencent_detect(text) {
+async function tencent_detect(text, signal) {
 
     const lang_map = {
         zh: 'zh_cn',
@@ -70,6 +71,7 @@ async function tencent_detect(text) {
         hi: 'hi',
     };
     let res = await fetch('https://fanyi.qq.com/api/translate', {
+        signal,
         method: 'POST',
         headers: {
             'Content-Type': 'application/x-www-form-urlencoded',
@@ -87,7 +89,7 @@ async function tencent_detect(text) {
     return 'en';
 }
 // https://cloud.google.com/translate/docs/languages?hl=zh-cn
-async function google_detect(text) {
+async function google_detect(text, signal) {
     const lang_map = {
         'zh-CN': 'zh_cn',
         'zh-TW': 'zh_tw',
@@ -116,6 +118,7 @@ async function google_detect(text) {
     let res = await fetch(
         `https://translate.google.com/translate_a/single?dt=at&dt=bd&dt=ex&dt=ld&dt=md&dt=qca&dt=rw&dt=rm&dt=ss&dt=t`,
         {
+            signal,
             method: 'GET',
             headers: { 'content-type': 'application/json' },
             query: {
@@ -142,7 +145,7 @@ async function google_detect(text) {
     return 'en';
 }
 // https://niutrans.com/documents/contents/trans_text#languageList
-async function niutrans_detect(text) {
+async function niutrans_detect(text, signal) {
     const lang_map = {
         zh: 'zh_cn',
         cht: 'zh_cn',
@@ -171,6 +174,7 @@ async function niutrans_detect(text) {
         uk: 'uk'
     };
     let res = await fetch('https://test.niutrans.com/NiuTransServer/language', {
+        signal,
         method: 'GET',
         headers: { 'content-type': 'application/json' },
         query: {
@@ -188,7 +192,7 @@ async function niutrans_detect(text) {
     return 'en';
 }
 // https://yandex.com/dev/translate/doc/en/concepts/api-overview
-async function yandex_detect(text) {
+async function yandex_detect(text, signal) {
     const lang_map = {
         zh: 'zh_cn',
         en: 'en',
@@ -213,6 +217,7 @@ async function yandex_detect(text) {
     };
 
     let res = await fetch('https://translate.yandex.net/api/v1/tr.json/detect', {
+        signal,
         method: 'GET',
         query: {
             id: uuidv4().replaceAll('-', '') + '-0-0',
@@ -229,7 +234,7 @@ async function yandex_detect(text) {
     return 'en';
 }
 // https://learn.microsoft.com/en-us/azure/ai-services/translator/language-support
-async function bing_detect(text) {
+async function bing_detect(text, signal) {
     const lang_map = {
         'zh-Hans': 'zh_cn',
         'zh-Hant': 'zh_tw',
@@ -260,6 +265,7 @@ async function bing_detect(text) {
     const token_url = 'https://edge.microsoft.com/translate/auth';
 
     let token = await fetch(token_url, {
+        signal,
         method: 'GET',
         headers: {
             'User-Agent':
@@ -271,6 +277,7 @@ async function bing_detect(text) {
         const url = 'https://api-edge.cognitive.microsofttranslator.com/detect';
 
         let res = await fetch(url, {
+            signal,
             method: 'POST',
             headers: {
                 accept: '*/*',
@@ -314,39 +321,51 @@ async function local_detect(text) {
 // 再长用户已经觉得卡了，再短容易误杀慢网络下的正常请求
 const DETECT_TIMEOUT = 1500;
 
-function withTimeout(promise, ms) {
-    return Promise.race([
-        promise,
-        new Promise((_, reject) => {
-            setTimeout(() => reject(new Error('detect timeout')), ms);
-        }),
-    ]);
-}
-
-function runEngine(engine, text) {
+function runEngine(engine, text, signal) {
     switch (engine) {
         case 'baidu':
-            return baidu_detect(text);
+            return baidu_detect(text, signal);
         case 'google':
-            return google_detect(text);
+            return google_detect(text, signal);
         case 'tencent':
-            return tencent_detect(text);
+            return tencent_detect(text, signal);
         case 'niutrans':
-            return niutrans_detect(text);
+            return niutrans_detect(text, signal);
         case 'yandex':
-            return yandex_detect(text);
+            return yandex_detect(text, signal);
         case 'bing':
-            return bing_detect(text);
+            return bing_detect(text, signal);
         default:
             return local_detect(text);
     }
 }
 
+// 保留超时后立即回退的行为，同时取消 HTTP 插件的请求。Bing 两次请求共用一个截止时间。
+async function detectOnline(engine, text, signal) {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal?.addEventListener('abort', abort, { once: true });
+    let timer;
+    try {
+        const timeout = new Promise((_, reject) => {
+            timer = setTimeout(() => {
+                abort();
+                reject(new Error('detect timeout'));
+            }, DETECT_TIMEOUT);
+        });
+        return await Promise.race([runEngine(engine, text, controller.signal), timeout]);
+    } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', abort);
+    }
+}
+
 // 返回语言代码；检测全部失败时返回 null，由调用方兜底
 // （不能一直 reject，否则学习模式会卡在等检测上不翻译）
-export default async function detect(text, selectedEngine) {
+export default async function detect(text, selectedEngine, signal) {
     const engine = selectedEngine ?? (await store.get('translate_detect_engine')) ?? 'baidu';
 
+    if (signal?.aborted) return null;
     // 用户主动选了本地检测，就不要再套超时和降级
     if (engine === 'local') {
         try {
@@ -357,8 +376,10 @@ export default async function detect(text, selectedEngine) {
     }
 
     try {
-        return await withTimeout(runEngine(engine, text), DETECT_TIMEOUT);
+        return await detectOnline(engine, text, signal);
     } catch {
+        // 被下一次输入替代时无需再为旧文本加载本地模型。
+        if (signal?.aborted) return null;
         // 网络引擎超时或报错：降级到本地检测（不走网络，最可靠）
         try {
             return await local_detect(text);
