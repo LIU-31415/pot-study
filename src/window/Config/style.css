@@ -3,3 +3,41 @@
     display: flex;
     justify-content: space-between;
 }
+
+/* 设置和历史只使用这些 4:3 图标，避免引入 flag-icons 的全量样式和方形图标。 */
+.language-flag {
+    display: inline-block;
+    width: 1.333333em;
+    height: 1em;
+    background: center / contain no-repeat;
+}
+.flag-zh_cn,
+.flag-zh_tw,
+.flag-mn_mo { background-image: url('flag-icons/flags/4x3/cn.svg'); }
+.flag-en { background-image: url('flag-icons/flags/4x3/gb.svg'); }
+.flag-ja { background-image: url('flag-icons/flags/4x3/jp.svg'); }
+.flag-ko { background-image: url('flag-icons/flags/4x3/kr.svg'); }
+.flag-fr { background-image: url('flag-icons/flags/4x3/fr.svg'); }
+.flag-es { background-image: url('flag-icons/flags/4x3/es.svg'); }
+.flag-ru { background-image: url('flag-icons/flags/4x3/ru.svg'); }
+.flag-de { background-image: url('flag-icons/flags/4x3/de.svg'); }
+.flag-it { background-image: url('flag-icons/flags/4x3/it.svg'); }
+.flag-tr { background-image: url('flag-icons/flags/4x3/tr.svg'); }
+.flag-pt_pt { background-image: url('flag-icons/flags/4x3/pt.svg'); }
+.flag-pt_br { background-image: url('flag-icons/flags/4x3/br.svg'); }
+.flag-vi { background-image: url('flag-icons/flags/4x3/vn.svg'); }
+.flag-id { background-image: url('flag-icons/flags/4x3/id.svg'); }
+.flag-th { background-image: url('flag-icons/flags/4x3/th.svg'); }
+.flag-ms { background-image: url('flag-icons/flags/4x3/my.svg'); }
+.flag-ar { background-image: url('flag-icons/flags/4x3/ae.svg'); }
+.flag-hi { background-image: url('flag-icons/flags/4x3/in.svg'); }
+.flag-km { background-image: url('flag-icons/flags/4x3/kh.svg'); }
+.flag-mn_cy { background-image: url('flag-icons/flags/4x3/mn.svg'); }
+.flag-nb_no,
+.flag-nn_no { background-image: url('flag-icons/flags/4x3/no.svg'); }
+.flag-fa { background-image: url('flag-icons/flags/4x3/ir.svg'); }
+.flag-sv { background-image: url('flag-icons/flags/4x3/se.svg'); }
+.flag-pl { background-image: url('flag-icons/flags/4x3/pl.svg'); }
+.flag-nl { background-image: url('flag-icons/flags/4x3/nl.svg'); }
+.flag-uk { background-image: url('flag-icons/flags/4x3/ua.svg'); }
+.flag-he { background-image: url('flag-icons/flags/4x3/il.svg'); }

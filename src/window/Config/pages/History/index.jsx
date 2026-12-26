@@ -12,7 +12,6 @@ import * as builtinCollectionServices from '../../../../services/collection';
 import { invoke_plugin } from '../../../../utils/invoke_plugin';
 import * as builtinServices from '../../../../services/translate';
 import { useConfig, useToastStyle } from '../../../../hooks';
-import { LanguageFlag } from '../../../../utils/language';
 import { store } from '../../../../utils/store';
 import { osType } from '../../../../utils/env';
 import {
@@ -161,10 +160,16 @@ export default function History() {
                                         </p>
                                     </TableCell>
                                     <TableCell>
-                                        <span className={`w-[30px] fi fi-${LanguageFlag[item.source]}`} />
+                                        <span
+                                            className={`language-flag flag-${item.source}`}
+                                            title={t(`languages.${item.source}`, { defaultValue: item.source })}
+                                        />
                                     </TableCell>
                                     <TableCell>
-                                        <span className={`w-[30px] fi fi-${LanguageFlag[item.target]}`} />
+                                        <span
+                                            className={`language-flag flag-${item.target}`}
+                                            title={t(`languages.${item.target}`, { defaultValue: item.target })}
+                                        />
                                     </TableCell>
                                     <TableCell>
                                         <p
