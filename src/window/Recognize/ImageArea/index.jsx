@@ -8,54 +8,51 @@ import { invoke } from '@tauri-apps/api/core';
 import { atom, useAtom } from 'jotai';
 
 import { useConfig } from '../../../hooks';
+import { createScreenshotLoader } from '../../../features/recognize';
 
-export const base64Atom = atom('');
-let unlisten = null;
+export const imageAtom = atom(/** @type {{ base64: string } | null} */ (null));
 
 export default function ImageArea() {
     const [hideWindow] = useConfig('recognize_hide_window', false);
-    const [base64, setBase64] = useAtom(base64Atom);
+    const [image, setImage] = useAtom(imageAtom);
     const imgRef = useRef();
     const { t } = useTranslation();
-    const load_img = () => {
-        invoke('get_base64').then((v) => {
-            setBase64(v);
-            if (hideWindow) {
-                appWindow.hide();
-            } else {
-                appWindow.show();
-                appWindow.setFocus(true);
-            }
-        });
-    };
 
     useEffect(() => {
-        if (hideWindow !== null) {
-            load_img();
-            if (unlisten) {
-                unlisten.then((f) => {
-                    f();
-                });
+        if (hideWindow === null) return;
+        const loader = createScreenshotLoader(
+            () => invoke('get_base64'),
+            (next) => {
+                setImage(next);
+                if (!next) return;
+                if (hideWindow) {
+                    appWindow.hide();
+                } else {
+                    appWindow.show();
+                    appWindow.setFocus();
+                }
             }
-            unlisten = appWindow.listen('new_image', (_) => {
-                load_img();
-            });
-        }
-    }, [hideWindow]);
+        );
+        const listening = appWindow.listen('new_image', loader.load);
+        loader.load();
+        return () => {
+            loader.dispose();
+            listening.then((off) => off());
+        };
+    }, [hideWindow, setImage]);
 
     return (
         <Card
             shadow='none'
-            className='bg-content1 h-full ml-[12px] mr-[6px]'
-            radius='10'
+            className='bg-content1 h-full rounded-[10px] ml-[12px] mr-[6px]'
         >
             <CardBody className='bg-content1 h-full p-0'>
-                {base64 !== '' && (
+                {image?.base64 && (
                     <img
                         ref={imgRef}
                         draggable={false}
                         className='object-contain h-full w-full'
-                        src={'data:image/png;base64,' + base64}
+                        src={'data:image/png;base64,' + image.base64}
                     />
                 )}
             </CardBody>
@@ -65,7 +62,9 @@ export default function ImageArea() {
                         isIconOnly
                         size='sm'
                         variant='light'
+                        isDisabled={!image?.base64}
                         onPress={async () => {
+                            if (!imgRef.current?.naturalWidth) return;
                             await invoke('copy_img', {
                                 width: imgRef.current.naturalWidth,
                                 height: imgRef.current.naturalHeight,

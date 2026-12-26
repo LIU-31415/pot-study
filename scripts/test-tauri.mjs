@@ -95,6 +95,93 @@ test('capture and update surfaces cannot write settings or launch plugins', () =
     assert.ok(permissions('recognize').includes('copy-image'));
 });
 
+import { createScreenshotLoader, recognizeImage, selectedRecognizer } from '../src/features/recognize.js';
+
+test('new captures invalidate the old image before reading and ignore late reads after disposal', async () => {
+    const reads = [];
+    const seen = [];
+    const loader = createScreenshotLoader(
+        () => {
+            const read = Promise.withResolvers();
+            reads.push(read);
+            return read.promise;
+        },
+        (image) => seen.push(image)
+    );
+    const old = loader.load();
+    const latest = loader.load();
+    assert.deepEqual(seen, [null, null]);
+    reads[1].resolve('new');
+    await latest;
+    reads[0].resolve('old');
+    await old;
+    assert.deepEqual(seen, [null, null, { base64: 'new' }]);
+
+    const repeated = loader.load();
+    reads[2].resolve('new');
+    await repeated;
+    assert.notEqual(seen[2], seen[4]);
+    const pending = loader.load();
+    loader.dispose();
+    reads[3].resolve('too late');
+    await pending;
+    assert.equal(seen.at(-1), null);
+});
+
+test('a missing recognizer never sends an image to another configured provider', () => {
+    const services = [{ key: 'system' }, { key: 'pluginOCR@second' }];
+    assert.equal(selectedRecognizer(services, 'pluginGone'), undefined);
+    assert.equal(selectedRecognizer(services, 'pluginOCR@first'), undefined);
+    assert.equal(selectedRecognizer(services, 'pluginOCR@second'), services[1]);
+});
+
+test('late OCR cannot publish and a plugin loaded after a new image never runs', async () => {
+    let active = true;
+    const pending = Promise.withResolvers();
+    const options = {
+        base64: 'image',
+        language: 'en',
+        current: () => active,
+        service: { name: 'pluginOCR', languages: { en: 'eng' }, config: {} },
+        loadPlugin: async () => [() => assert.fail('obsolete plugin ran'), {}],
+    };
+    const plugin = recognizeImage(options);
+    const native = recognizeImage({
+        ...options,
+        service: { ...options.service, recognize: () => pending.promise },
+    });
+    active = false;
+    pending.resolve('obsolete');
+    assert.equal(await plugin, undefined);
+    assert.equal(await native, undefined);
+});
+
+test('OCR plugins receive the instance settings and language code, and load failures propagate', async () => {
+    const service = { name: 'pluginOCR', languages: { en: 'eng' }, config: { id: 'A' } };
+    const options = { service, language: 'en', base64: 'image', current: () => true };
+    await assert.rejects(
+        recognizeImage({
+            ...options,
+            loadPlugin: async () => {
+                throw Error('plugin missing');
+            },
+        }),
+        /plugin missing/
+    );
+    const utils = {};
+    const loadPlugin = async (type, name) => {
+        assert.deepEqual([type, name], ['recognize', service.name]);
+        return [
+            (image, language, config) => {
+                assert.deepEqual([image, language, config], ['image', 'eng', { config: service.config, utils }]);
+                return '  text  ';
+            },
+            utils,
+        ];
+    };
+    assert.equal(await recognizeImage({ ...options, loadPlugin }), 'text');
+});
+
 import { cropBounds } from '../src/features/translate/crop.js';
 
 test('fractional scaling and reversed drags use screenshot pixel bounds', () => {
