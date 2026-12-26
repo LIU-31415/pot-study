@@ -78,12 +78,14 @@ export default function SourceArea(props) {
         trace?.mark('detected');
         setDetectLanguage(language || 'failed');
     };
-    const changeSourceText = (text) => {
+    const changeSourceText = (text, composing = false) => {
         queue.begin();
         updateDraft(text);
         setDetectLanguage('');
-        if (!text.trim()) syncSourceText('');
-        else if (dynamicTranslate) queue.delay(() => submit(text), 1000);
+        // 手选源语言时不会等检测结果，编辑期间也要取消旧翻译，避免误写剪贴板和历史。
+        const empty = !text.trim();
+        if (empty || dynamicTranslate) syncSourceText('');
+        if (!empty && dynamicTranslate && !composing) queue.delay(() => submit(text), 1000);
     };
 
     const recognizeImage = async () => {
@@ -107,7 +109,7 @@ export default function SourceArea(props) {
             setReveal(null);
             appWindow.hide();
         } else if (initial || text === '[INPUT_TRANSLATE]') {
-            setReveal({ focus: true });
+            setReveal({ focus: true, input: text === '[INPUT_TRANSLATE]' });
         }
         setDetectLanguage('');
         syncSourceText('');
@@ -248,6 +250,7 @@ export default function SourceArea(props) {
         if (!reveal) return;
         appWindow.show();
         if (reveal.focus) appWindow.setFocus();
+        if (reveal.input) textAreaRef.current?.focus({ preventScroll: true });
     }, [reveal]);
 
     const transformVarName = function (str) {
@@ -344,10 +347,9 @@ export default function SourceArea(props) {
                         style={{ fontSize: `${appFontSize}px` }}
                         value={sourceText}
                         onKeyDown={keyDown}
-                        onChange={(e) => {
-                            const v = e.target.value;
-                            changeSourceText(v);
-                        }}
+                        onCompositionStart={() => queue.begin()}
+                        onCompositionEnd={(e) => changeSourceText(e.currentTarget.value)}
+                        onChange={(e) => changeSourceText(e.currentTarget.value, e.nativeEvent.isComposing)}
                     />
                 </CardBody>
 
