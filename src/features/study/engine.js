@@ -78,7 +78,8 @@ export async function runBatches({ sentences, request, publish, failed, signal, 
                 const result = parse(latest);
                 for (let i = 0; i < count; i++) {
                     const old = rows[start + i];
-                    const dst = result.get(i) || '';
+                    // 整批异常结束时，已收到的片段也不能作为完整译文用于复制或导出。
+                    const dst = error ? '' : result.get(i) || '';
                     const message = error || (done && !dst) ? failed : '';
                     if (old.dst !== dst || old.error !== message) {
                         // 已发布的快照不可变。只在下一轮首次修改时复制，最终结果与缓存共用。

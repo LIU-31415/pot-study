@@ -48,8 +48,31 @@ test('error and missing rows are never cached', async () => {
             },
         });
         assert.equal(result, null);
+        assert.equal(rows[0].dst, fail ? '' : 'partial');
+        assert.equal(rows[0].error, fail ? 'error' : '');
         assert.equal(rows[1].error, 'error');
         assert.equal(rows[30].dst, 'translated 30');
+    }
+});
+
+test('failed streams cannot leak partial translations into either Markdown format', async () => {
+    let rows;
+    await runBatches({
+        ...options,
+        sentences: sentences(31),
+        publish: (r) => (rows = r),
+        request: async (items, send) => {
+            if (items[0] === '0') {
+                send('1. incomplete_');
+                throw Error('stream interrupted');
+            }
+            send(translate(items));
+        },
+    });
+    for (const mode of ['both', 'target']) {
+        const output = markdown(rows, mode);
+        assert.doesNotMatch(output, /incomplete/);
+        assert.match(output, /translated 30/);
     }
 });
 
