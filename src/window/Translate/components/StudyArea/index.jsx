@@ -83,21 +83,40 @@ function buildRequestArguments(url, effort) {
 }
 
 const SentenceGroup = React.memo(function SentenceGroup({ rows, start, selected, toggleSelect, appFontSize, isLoading }) {
+    // content-visibility 只省布局和绘制。用浏览器的同一可见性信号释放远处的 React 行，
+    // 保留分组容器和浏览器记住的高度。前两组直接显示，旧版 WebView 仍渲染全部。
+    const group = useRef(null);
+    const defer = start >= 40 && 'oncontentvisibilityautostatechange' in document.documentElement;
+    const [skipped, setSkipped] = useState(defer);
+    React.useLayoutEffect(() => {
+        if (!defer) return;
+        const el = group.current;
+        const update = (event) => setSkipped(event.skipped);
+        el.addEventListener('contentvisibilityautostatechange', update);
+        return () => el.removeEventListener('contentvisibilityautostatechange', update);
+    }, [defer]);
+
+    const estimate = rows.length * 80;
     return (
         <div
-            style={{ contentVisibility: 'auto', containIntrinsicSize: `auto ${rows.length * 80}px`, overflowClipMargin: '8px' }}
+            ref={group}
+            style={{ contentVisibility: 'auto', containIntrinsicSize: `auto ${estimate}px`, overflowClipMargin: '8px' }}
         >
-            {rows.map((p, offset) => (
-                <SentenceRow
-                    key={offset}
-                    p={p}
-                    i={start + offset}
-                    selected={selected.has(start + offset)}
-                    toggleSelect={toggleSelect}
-                    appFontSize={appFontSize}
-                    isLoading={isLoading && !p.dst && !p.error}
-                />
-            ))}
+            {skipped ? (
+                <div style={{ height: estimate }} />
+            ) : (
+                rows.map((p, offset) => (
+                    <SentenceRow
+                        key={offset}
+                        p={p}
+                        i={start + offset}
+                        selected={selected.has(start + offset)}
+                        toggleSelect={toggleSelect}
+                        appFontSize={appFontSize}
+                        isLoading={isLoading && !p.dst && !p.error}
+                    />
+                ))
+            )}
         </div>
     );
 }, sameSentenceGroup);
