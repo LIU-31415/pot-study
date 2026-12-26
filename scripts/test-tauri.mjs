@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createSourceQueue } from '../src/features/translate/source.js';
+import detect from '../src/utils/lang_detect.js';
 import { Body, fetch } from '../src/infrastructure/http.js';
 
 const address = 'http://127.0.0.1:12345/translate';
@@ -83,6 +85,55 @@ test('multipart OCR carries a boundary and filename, and rejects a path in place
     assert.match(body, /filename="example.png"/);
     assert.equal(result.data, 'OK');
     await assert.rejects(fetch(address, { body: Body.form({ image: { file: 'path' } }) }), /Expected file bytes/);
+});
+
+// Hold an actual plugin fetch at the IPC boundary until the caller cancels it.
+function pendingDetection(t) {
+    const started = Promise.withResolvers();
+    const response = Promise.withResolvers();
+    const calls = [];
+    t.after(() => { delete globalThis.window; });
+    globalThis.window = { __TAURI_INTERNALS__: {
+        async invoke(command, args) {
+            if (command === 'plugin:http|fetch') return 17;
+            if (command === 'plugin:http|fetch_send') {
+                started.resolve();
+                return response.promise;
+            }
+            if (command === 'plugin:http|fetch_cancel') {
+                calls.push(['cancel', args.rid]);
+                response.reject(Error('cancelled'));
+                return;
+            }
+            if (command === 'lang_detect') {
+                calls.push(['local', args.text]);
+                return 'en';
+            }
+            throw Error(command);
+        },
+    } };
+    return { calls, started: started.promise };
+}
+
+test('new input cancels the previous online detection without loading the local model', async (t) => {
+    const { calls, started } = pendingDetection(t);
+    const queue = createSourceQueue();
+    queue.begin();
+    const previous = detect('old text', 'baidu', queue.signal);
+    await started;
+    queue.begin();
+    assert.equal(await previous, null);
+    assert.deepEqual(calls, [['cancel', 17]]);
+});
+
+test('a detection timeout cancels the HTTP request and still falls back locally', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { calls, started } = pendingDetection(t);
+    const result = detect('slow input', 'bing');
+    await started;
+    t.mock.timers.tick(1500);
+    assert.equal(await result, 'en');
+    assert.deepEqual(calls, [['cancel', 17], ['local', 'slow input']]);
 });
 
 test('capture and update surfaces cannot write settings or launch plugins', () => {

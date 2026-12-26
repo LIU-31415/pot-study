@@ -253,6 +253,40 @@ test('SSE byte splits, keepalive, last line', async () => {
     assert.equal(result, '中文中文');
     assert.equal(values.at(-1), result);
 });
+test('SSE [DONE] releases a still-open connection and ignores any trailing frames', async () => {
+    let cancelled = false;
+    const values = [];
+    const res = new Response(
+        new ReadableStream(
+            {
+                start(controller) {
+                    const data = frame + '\r\n\r\ndata: [DONE]\r\n\r\n' + frame + '\n';
+                    controller.enqueue(new TextEncoder().encode(data));
+                },
+                pull() {
+                    assert.fail('unexpected read after [DONE]');
+                },
+                cancel() {
+                    cancelled = true;
+                },
+            },
+            { highWaterMark: 0 }
+        )
+    );
+    const result = await readOpenAIStream(res, (value) => values.push(value));
+    assert.equal(result, '中文');
+    assert.deepEqual(values, ['中文_', '中文']);
+    assert.equal(cancelled, true);
+    assert.equal(res.body.locked, false);
+});
+
+test('SSE [DONE] preserves length errors, final lines without newline and stream probes', async () => {
+    const limit = 'data: {"choices":[{"finish_reason":"length"}]}';
+    await assert.rejects(readOpenAIStream(response(frame + '\n' + limit + '\ndata: [DONE]\n'), () => {}), /length/);
+    assert.equal(await readOpenAIStream(response(frame + '\ndata: [DONE]'), () => {}), '中文');
+    assert.equal(await readOpenAIStream(response(frame + '\n')), '[STREAM]');
+});
+
 test('SSE truncation and error frames', async () => {
     for (const suffix of ['{"error":{"message":"failed"}}', '{"choices":[{"finish_reason":"length"}]}']) {
         await assert.rejects(readOpenAIStream(response(frame + '\ndata: ' + suffix), () => {}));

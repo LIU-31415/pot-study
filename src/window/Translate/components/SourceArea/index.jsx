@@ -73,7 +73,7 @@ export default function SourceArea(props) {
         }
         syncSourceText(text);
         trace?.mark('detect');
-        const language = await detect(text, detectEngine).catch(() => null);
+        const language = await detect(text, detectEngine, queue.signal).catch(() => null);
         if (!live()) return;
         trace?.mark('detected');
         setDetectLanguage(language || 'failed');

@@ -1,6 +1,5 @@
-import jsQR from 'jsqr';
-
 export async function recognize(base64, language, options = {}) {
+    const { default: jsQR } = await import('jsqr');
     let canvas = document.createElement('CANVAS');
     let ctx = canvas.getContext('2d');
     base64 = 'data:image/png;base64,' + base64;
