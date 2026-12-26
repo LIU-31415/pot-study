@@ -1,139 +1,77 @@
 import { Card, CardBody, CardFooter, Button, Skeleton, Tooltip } from '@nextui-org/react';
 import { sendNotification } from '@tauri-apps/plugin-notification';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
-import { atom, useAtom, useAtomValue } from 'jotai';
+import { atom, useAtom, useAtomValue, useStore } from 'jotai';
 import React, { useEffect, useState } from 'react';
 import { LuCopy, LuSpace, LuWrapText } from 'react-icons/lu';
 import { useTranslation } from 'react-i18next';
-import { nanoid } from 'nanoid';
-
-import { getServiceName, getServiceSouceType, ServiceSourceType } from '../../../utils/service_instance';
-import { currentServiceInstanceKeyAtom, languageAtom, recognizeFlagAtom } from '../ControlArea';
+import { recognizeImage } from '../../../features/recognize';
+import { languageAtom, recognizeFlagAtom } from '../ControlArea';
 import { invoke_plugin } from '../../../utils/invoke_plugin';
-import * as builtinServices from '../../../services/recognize';
 import { useConfig } from '../../../hooks';
-import { base64Atom } from '../ImageArea';
-import { pluginListAtom } from '..';
+import { imageAtom } from '../ImageArea';
 
-export const textAtom = atom();
-let recognizeId = 0;
+export const textAtom = atom('');
 
-export default function TextArea(props) {
-    const { serviceInstanceConfigMap } = props;
+export default function TextArea({ service }) {
     const [autoCopy] = useConfig('recognize_auto_copy', false);
     const [deleteNewline] = useConfig('recognize_delete_newline', false);
     const [hideWindow] = useConfig('recognize_hide_window', false);
     const recognizeFlag = useAtomValue(recognizeFlagAtom);
-    const currentServiceInstanceKey = useAtomValue(currentServiceInstanceKeyAtom);
     const language = useAtomValue(languageAtom);
-    const base64 = useAtomValue(base64Atom);
+    const image = useAtomValue(imageAtom);
+    const atoms = useStore();
     const [loading, setLoading] = useState(false);
     const [text, setText] = useAtom(textAtom);
     const [error, setError] = useState('');
-    const pluginList = useAtomValue(pluginListAtom);
     const { t } = useTranslation();
 
     useEffect(() => {
         setText('');
         setError('');
-        if (
-            base64 !== '' &&
-            currentServiceInstanceKey &&
-            autoCopy !== null &&
-            deleteNewline !== null &&
-            hideWindow !== null
-        ) {
-            setLoading(true);
-            if (getServiceSouceType(currentServiceInstanceKey) === ServiceSourceType.PLUGIN) {
-                if (language in pluginList[getServiceName(currentServiceInstanceKey)].language) {
-                    let id = nanoid();
-                    recognizeId = id;
-                    const pluginConfig = serviceInstanceConfigMap[currentServiceInstanceKey] ?? {};
+        setLoading(false);
+        if (!image || !language || autoCopy === null || deleteNewline === null || hideWindow === null) return;
+        if (!image.base64) return setError(t('recognize.image_failed'));
+        if (!service) return setError(t('recognize.service_unavailable'));
+        if (!Object.hasOwn(service.languages, language)) return setError(t('recognize.unsupported_language'));
 
-                    invoke_plugin('recognize', getServiceName(currentServiceInstanceKey)).then(([func, utils]) => {
-                        func(base64, pluginList[getServiceName(currentServiceInstanceKey)].language[language], {
-                            config: pluginConfig,
-                            utils,
-                        }).then(
-                            (v) => {
-                                if (recognizeId !== id) return;
-                                v = v.trim();
-                                if (deleteNewline) {
-                                    v = v.replace(/\-\s+/g, '').replace(/\s+/g, ' ');
-                                }
-                                setText(v);
-                                setLoading(false);
-                                if (autoCopy) {
-                                    writeText(v).then(() => {
-                                        if (hideWindow) {
-                                            sendNotification({
-                                                title: t('common.write_clipboard'),
-                                                body: v,
-                                            });
-                                        }
-                                    });
-                                }
-                            },
-                            (e) => {
-                                if (recognizeId !== id) return;
-                                setError(e.toString());
-                                setLoading(false);
-                            }
-                        );
-                    });
+        let active = true;
+        const current = () => active && atoms.get(imageAtom) === image;
+        const run = async () => {
+            setLoading(true);
+            try {
+                const value = await recognizeImage({
+                    service,
+                    base64: image.base64,
+                    language,
+                    loadPlugin: invoke_plugin,
+                    current,
+                });
+                if (!current()) return;
+                const result = deleteNewline ? value.replace(/-\s+/g, '').replace(/\s+/g, ' ') : value;
+                setText(result);
+                if (autoCopy && result) {
+                    await writeText(result);
+                    if (current() && hideWindow) {
+                        sendNotification({ title: t('common.write_clipboard'), body: result });
+                    }
                 }
-            } else {
-                const instanceConfig = serviceInstanceConfigMap[currentServiceInstanceKey] ?? {};
-                if (language in builtinServices[getServiceName(currentServiceInstanceKey)].Language) {
-                    let id = nanoid();
-                    recognizeId = id;
-                    builtinServices[getServiceName(currentServiceInstanceKey)]
-                        .recognize(
-                            base64,
-                            builtinServices[getServiceName(currentServiceInstanceKey)].Language[language],
-                            {
-                                config: instanceConfig,
-                            }
-                        )
-                        .then(
-                            (v) => {
-                                if (recognizeId !== id) return;
-                                v = v.trim();
-                                if (deleteNewline) {
-                                    v = v.replace(/\-\s+/g, '').replace(/\s+/g, ' ');
-                                }
-                                setText(v);
-                                setLoading(false);
-                                if (autoCopy) {
-                                    writeText(v).then(() => {
-                                        if (hideWindow) {
-                                            sendNotification({
-                                                title: t('common.write_clipboard'),
-                                                body: v,
-                                            });
-                                        }
-                                    });
-                                }
-                            },
-                            (e) => {
-                                if (recognizeId !== id) return;
-                                setError(e.toString());
-                                setLoading(false);
-                            }
-                        );
-                } else {
-                    setError('Language not supported');
-                    setLoading(false);
-                }
+            } catch (error) {
+                if (current()) setError(String(error));
+            } finally {
+                if (current()) setLoading(false);
             }
-        }
-    }, [base64, currentServiceInstanceKey, language, recognizeFlag, autoCopy, deleteNewline, hideWindow]);
+        };
+        run();
+        return () => {
+            active = false;
+        };
+    }, [image, service, language, recognizeFlag, autoCopy, deleteNewline, hideWindow, atoms, setText]);
 
     return (
         <Card
             shadow='none'
-            className='bg-content1 h-full ml-[6px] mr-[12px]'
-            radius='10'
+            className='bg-content1 h-full rounded-[10px] ml-[6px] mr-[12px]'
         >
             <CardBody className='bg-content1 p-0 h-full'>
                 {loading ? (
@@ -164,9 +102,6 @@ export default function TextArea(props) {
                                 value={error}
                                 readOnly
                                 className='bg-content1 h-full m-[12px] mb-0 resize-none focus:outline-none text-red-500'
-                                onChange={(e) => {
-                                    setText(e.target.value);
-                                }}
                             />
                         )}
                     </>
@@ -179,6 +114,7 @@ export default function TextArea(props) {
                             isIconOnly
                             size='sm'
                             variant='light'
+                            isDisabled={!text}
                             onPress={() => {
                                 writeText(text);
                             }}
@@ -191,6 +127,7 @@ export default function TextArea(props) {
                             isIconOnly
                             variant='light'
                             size='sm'
+                            isDisabled={!text}
                             onPress={() => {
                                 setText(text.replace(/\-\s+/g, '').replace(/\s+/g, ' '));
                             }}
@@ -203,6 +140,7 @@ export default function TextArea(props) {
                             isIconOnly
                             variant='light'
                             size='sm'
+                            isDisabled={!text}
                             onPress={() => {
                                 setText(text.replaceAll(' ', ''));
                             }}

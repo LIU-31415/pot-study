@@ -548,6 +548,10 @@
         "recognize": {
             "recognize": "Recognize",
             "translate": "Translate",
+            "choose_service": "Choose OCR service",
+            "service_unavailable": "The selected OCR service is unavailable. Choose another service or add one in Settings.",
+            "unsupported_language": "This service does not support the selected language.",
+            "image_failed": "Could not read the screenshot. Please capture it again.",
             "copy_img": "Copy Image",
             "copy_text": "Copy",
             "delete_newline": "Delete Newline",

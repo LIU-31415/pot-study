@@ -547,6 +547,10 @@
         "recognize": {
             "recognize": "重新识别",
             "translate": "翻译",
+            "choose_service": "选择识别服务",
+            "service_unavailable": "当前识别服务不可用，请选择其他服务或在设置中添加。",
+            "unsupported_language": "当前服务不支持所选语言，请更换语言或服务。",
+            "image_failed": "截图读取失败，请重新截图。",
             "copy_img": "复制图片",
             "copy_text": "复制",
             "delete_newline": "删除换行",

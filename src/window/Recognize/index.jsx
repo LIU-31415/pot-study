@@ -4,7 +4,9 @@ import React, { useState, useEffect } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { Button } from '@nextui-org/react';
 import { LuPin } from 'react-icons/lu';
-import { atom, useAtom } from 'jotai';
+import * as builtinServices from '../../services/recognize';
+import { getServiceName, whetherPluginService } from '../../utils/service_instance';
+import { selectedRecognizer } from '../../features/recognize';
 
 import WindowControl from '../../components/WindowControl';
 import { store } from '../../utils/store';
@@ -13,8 +15,6 @@ import { useConfig } from '../../hooks';
 import ControlArea from './ControlArea';
 import ImageArea from './ImageArea';
 import TextArea from './TextArea';
-
-export const pluginListAtom = atom();
 
 let blurTimeout = null;
 
@@ -49,29 +49,51 @@ void listen('tauri://focus', () => {
 });
 
 export default function Recognize() {
-    const [pluginList, setPluginList] = useAtom(pluginListAtom);
+    const [pluginList, setPluginList] = useState(null);
     const [closeOnBlur] = useConfig('recognize_close_on_blur', false);
     const [pined, setPined] = useState(false);
     const [serviceInstanceList] = useConfig('recognize_service_list', ['system', 'tesseract']);
-    const [serviceInstanceConfigMap, setServiceInstanceConfigMap] = useState(null);
-
-    const loadPluginList = async () => setPluginList((await loadPlugins()).recognize);
-    const loadServiceInstanceConfigMap = async () => {
-        const config = {};
-        for (const serviceInstanceKey of serviceInstanceList) {
-            config[serviceInstanceKey] = (await store.get(serviceInstanceKey)) ?? {};
-        }
-        setServiceInstanceConfigMap({ ...config });
-    };
-    useEffect(() => {
-        if (serviceInstanceList !== null) {
-            loadServiceInstanceConfigMap();
-        }
-    }, [serviceInstanceList]);
+    const [services, setServices] = useState(null);
+    const [selected, setSelected] = useState();
 
     useEffect(() => {
-        loadPluginList();
+        loadPlugins().then((catalog) => setPluginList(catalog.recognize ?? {}));
     }, []);
+    useEffect(() => {
+        if (!pluginList || !serviceInstanceList) return;
+        let current = true;
+        const keys = Array.isArray(serviceInstanceList) ? serviceInstanceList : [];
+        const load = async (key) => {
+            if (typeof key !== 'string') return;
+            const name = getServiceName(key);
+            const plugin = whetherPluginService(key);
+            const provider = plugin ? pluginList[name] : builtinServices[name];
+            const languages = plugin ? provider?.language : provider?.Language;
+            if (!languages) return;
+            const config = (await store.get(key)) ?? {};
+            return {
+                key,
+                name,
+                config,
+                languages,
+                recognize: plugin ? null : provider.recognize,
+                icon: plugin ? provider.icon : provider.info.icon,
+                display: plugin ? provider.display : null,
+            };
+        };
+        // 独立读取各实例，单个已删除的插件或配置读取失败不应拖垮整个窗口。
+        Promise.allSettled(keys.map(load)).then((items) => {
+            if (!current) return;
+            setServices(items.flatMap((item) => (item.status === 'fulfilled' && item.value ? [item.value] : [])));
+            // 设置窗口重排或删除服务时，也不要把已打开的截图转交给新的默认服务。
+            setSelected((previous) => (previous === undefined ? keys[0] ?? null : previous));
+        });
+        return () => {
+            current = false;
+        };
+    }, [pluginList, serviceInstanceList]);
+
+    const service = services && selectedRecognizer(services, selected);
     // 是否自动关闭窗口
     useEffect(() => {
         if (closeOnBlur !== null && !closeOnBlur) {
@@ -80,8 +102,7 @@ export default function Recognize() {
     }, [closeOnBlur]);
 
     return (
-        pluginList &&
-        serviceInstanceConfigMap !== null && (
+        services && (
             <div
                 className={`window-enter bg-background h-screen ${
                     osType === 'Linux' && 'rounded-[14px] border-1 border-default-100'
@@ -121,12 +142,13 @@ export default function Recognize() {
                     } grid grid-cols-2`}
                 >
                     <ImageArea />
-                    <TextArea serviceInstanceConfigMap={serviceInstanceConfigMap} />
+                    <TextArea service={service} />
                 </div>
                 <div className='h-[50px]'>
                     <ControlArea
-                        serviceInstanceList={serviceInstanceList}
-                        serviceInstanceConfigMap={serviceInstanceConfigMap}
+                        services={services}
+                        service={service}
+                        onSelect={setSelected}
                     />
                 </div>
             </div>
