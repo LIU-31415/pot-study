@@ -27,6 +27,7 @@ import { semanticColors } from '@nextui-org/theme';
 import toast from 'react-hot-toast';
 import { useTranslation } from 'react-i18next';
 import { addToHistory } from '../../../../features/translate/history';
+import { quickTargetLanguage } from '../../../../features/translate/source';
 import { useTheme } from 'next-themes';
 import { useAtomValue } from 'jotai';
 import { nanoid } from 'nanoid';
@@ -74,6 +75,7 @@ export default function TargetArea(props) {
     const [hide, setHide] = useState(true);
 
     const [result, setResult] = useState('');
+    const [resultLanguage, setResultLanguage] = useState(null);
     const [error, setError] = useState('');
 
     const sourceText = useAtomValue(sourceTextAtom);
@@ -98,208 +100,108 @@ export default function TargetArea(props) {
     }, [error]);
 
     const request = useRef(null);
+    const effectiveTarget = quickTargetLanguage(sourceLanguage, targetLanguage, detectLanguage, translateSecondLanguage);
 
-    // listen to translation
+    useEffect(() => {
+        if (sourceText.trim() && autoCopy === 'source' && clipboardMonitor === false && hideWindow !== null) {
+            writeText(sourceText).then(() => {
+                if (hideWindow) sendNotification({ title: t('common.write_clipboard'), body: sourceText });
+            });
+        }
+    }, [sourceText, autoCopy, hideWindow, clipboardMonitor]);
+
     useEffect(() => {
         setResult('');
         setError('');
+        setIsLoading(false);
         if (
-            sourceText.trim() !== '' &&
-            sourceLanguage &&
-            targetLanguage &&
+            sourceText.trim() &&
+            effectiveTarget &&
             autoCopy !== null &&
             hideWindow !== null &&
             clipboardMonitor !== null
         ) {
-            if (autoCopy === 'source' && !clipboardMonitor) {
-                writeText(sourceText).then(() => {
-                    if (hideWindow) {
-                        sendNotification({ title: t('common.write_clipboard'), body: sourceText });
-                    }
-                });
-            }
             translate();
         }
-        return () => { request.current?.abort(); };
+        return () => request.current?.abort();
     }, [
         sourceText,
         sourceLanguage,
-        targetLanguage,
+        effectiveTarget,
         autoCopy,
         hideWindow,
         currentTranslateServiceInstanceKey,
         clipboardMonitor,
     ]);
 
-    function invokeOnce(fn) {
-        let isInvoke = false;
-
-        return (...args) => {
-            if (isInvoke) {
-                return;
-            } else {
-                fn(...args);
-                isInvoke = true;
-            }
-        };
-    }
-
-    const translate = async () => {
+    // 正译和回译共用一次请求的生命周期，切换原文或服务后旧回调不能再更新界面。
+    const translate = async (back = false) => {
         request.current?.abort();
         request.current = new AbortController();
         const { signal } = request.current;
-
-        const translateServiceName = getServiceName(currentTranslateServiceInstanceKey);
-
-        if (whetherPluginService(currentTranslateServiceInstanceKey)) {
-            const pluginInfo = pluginList['translate'][translateServiceName];
-            if (pluginInfo?.language && sourceLanguage in pluginInfo.language && targetLanguage in pluginInfo.language) {
-                let newTargetLanguage = targetLanguage;
-                if (sourceLanguage === 'auto' && targetLanguage === detectLanguage) {
-                    newTargetLanguage = translateSecondLanguage;
-                }
-                setIsLoading(true);
-                setHide(true);
-                const instanceConfig = serviceInstanceConfigMap[currentTranslateServiceInstanceKey];
-                instanceConfig['enable'] = 'true';
-                const setHideOnce = invokeOnce(setHide);
-                let [func, utils] = await invoke_plugin('translate', translateServiceName);
-                func(sourceText.trim(), pluginInfo.language[sourceLanguage], pluginInfo.language[newTargetLanguage], {
-                    config: instanceConfig,
-                    detect: detectLanguage,
-                    setResult: (v) => {
-                        if (signal.aborted) return;
-                        setResult(v);
-                        setHideOnce(false);
-                    },
-                    utils,
-                }).then(
-                    (v) => {
-
-                        if (signal.aborted) return;
-                        setResult(typeof v === 'string' ? v.trim() : v);
-                        setIsLoading(false);
-                        if (v !== '') {
-                            setHideOnce(false);
-                        }
-                        if (!historyDisable) {
-                            addToHistory(
-                                sourceText.trim(),
-                                detectLanguage,
-                                newTargetLanguage,
-                                translateServiceName,
-                                typeof v === 'string' ? v.trim() : v
-                            );
-                        }
-                        if (index === 0 && !clipboardMonitor) {
-                            switch (autoCopy) {
-                                case 'target':
-                                    writeText(v).then(() => {
-                                        if (hideWindow) {
-                                            sendNotification({ title: t('common.write_clipboard'), body: v });
-                                        }
-                                    });
-                                    break;
-                                case 'source_target':
-                                    writeText(sourceText.trim() + '\n\n' + v).then(() => {
-                                        if (hideWindow) {
-                                            sendNotification({
-                                                title: t('common.write_clipboard'),
-                                                body: sourceText.trim() + '\n\n' + v,
-                                            });
-                                        }
-                                    });
-                                    break;
-                                default:
-                                    break;
-                            }
-                        }
-                    },
-                    (e) => {
-
-                        if (signal.aborted) return;
-                        setError(e.toString());
-                        setIsLoading(false);
-                    }
-                );
+        const key = currentTranslateServiceInstanceKey;
+        const name = getServiceName(key);
+        const plugin = whetherPluginService(key);
+        const languages = plugin ? pluginList.translate[name]?.language : builtinServices[name]?.Language;
+        const source = sourceLanguage === 'auto' && detectLanguage !== 'failed' ? detectLanguage : sourceLanguage;
+        const from = back && sourceLanguage !== 'auto' ? effectiveTarget : sourceLanguage;
+        const to = back ? source : effectiveTarget;
+        const text = back ? result : sourceText;
+        setError('');
+        setIsLoading(true);
+        setHide(true);
+        try {
+            if (!languages) throw Error('Service unavailable');
+            if (to === 'auto' || !(from in languages) || !(to in languages)) throw Error('Language not supported');
+            setResultLanguage(to);
+            const config = serviceInstanceConfigMap[key];
+            const options = {
+                config,
+                detect: back ? effectiveTarget : source,
+                setResult: (value) => {
+                    if (signal.aborted) return;
+                    setResult(value);
+                    setHide(false);
+                },
+            };
+            let run;
+            if (plugin) {
+                const [func, utils] = await invoke_plugin('translate', name);
+                if (signal.aborted) return;
+                run = func;
+                options.config = { ...config, enable: 'true' };
+                options.utils = utils;
             } else {
-                setError('Language not supported');
+                run = builtinServices[name].translate;
+                options.signal = signal;
             }
-        } else {
-            if (!builtinServices[translateServiceName]) { setError('Service unavailable'); return; }
-            const LanguageEnum = builtinServices[translateServiceName].Language;
-            if (sourceLanguage in LanguageEnum && targetLanguage in LanguageEnum) {
-                let newTargetLanguage = targetLanguage;
-                if (sourceLanguage === 'auto' && targetLanguage === detectLanguage) {
-                    newTargetLanguage = translateSecondLanguage;
-                }
-                setIsLoading(true);
-                setHide(true);
-                const instanceConfig = serviceInstanceConfigMap[currentTranslateServiceInstanceKey];
-                const setHideOnce = invokeOnce(setHide);
-                builtinServices[translateServiceName]
-                    .translate(sourceText.trim(), LanguageEnum[sourceLanguage], LanguageEnum[newTargetLanguage], {
-                        config: instanceConfig,
-                        signal,
-                        detect: detectLanguage,
-                        setResult: (v) => {
-                            if (signal.aborted) return;
-                            setResult(v);
-                            setHideOnce(false);
-                        },
-                    })
-                    .then(
-                        (v) => {
+            const value = await run(text.trim(), languages[from], languages[to], options);
+            if (signal.aborted) return;
+            const translated = typeof value === 'string' ? value.trim() : value;
+            setResult(translated);
+            if (translated !== '') setHide(false);
 
-                            if (signal.aborted) return;
-                            setResult(typeof v === 'string' ? v.trim() : v);
-                            setIsLoading(false);
-                            if (v !== '') {
-                                setHideOnce(false);
-                            }
-                            if (!historyDisable) {
-                                addToHistory(
-                                    sourceText.trim(),
-                                    detectLanguage,
-                                    newTargetLanguage,
-                                    translateServiceName,
-                                    typeof v === 'string' ? v.trim() : v
-                                );
-                            }
-                            if (index === 0 && !clipboardMonitor) {
-                                switch (autoCopy) {
-                                    case 'target':
-                                        writeText(v).then(() => {
-                                            if (hideWindow) {
-                                                sendNotification({ title: t('common.write_clipboard'), body: v });
-                                            }
-                                        });
-                                        break;
-                                    case 'source_target':
-                                        writeText(sourceText.trim() + '\n\n' + v).then(() => {
-                                            if (hideWindow) {
-                                                sendNotification({
-                                                    title: t('common.write_clipboard'),
-                                                    body: sourceText.trim() + '\n\n' + v,
-                                                });
-                                            }
-                                        });
-                                        break;
-                                    default:
-                                        break;
-                                }
-                            }
-                        },
-                        (e) => {
-
-                            if (signal.aborted) return;
-                            setError(e.toString());
-                            setIsLoading(false);
-                        }
-                    );
-            } else {
-                setError('Language not supported');
+            // 回译只更新当前卡片，不重复写历史记录或剪贴板。
+            if (back) return;
+            if (!historyDisable) addToHistory(text.trim(), source, to, name, translated);
+            if (
+                index === 0 &&
+                !clipboardMonitor &&
+                typeof value === 'string' &&
+                (autoCopy === 'target' || autoCopy === 'source_target')
+            ) {
+                const content = autoCopy === 'target' ? value : text.trim() + '\n\n' + value;
+                writeText(content).then(() => {
+                    if (hideWindow) sendNotification({ title: t('common.write_clipboard'), body: content });
+                });
             }
+        } catch (error) {
+            if (signal.aborted) return;
+            setResult('');
+            setError(String(error));
+            setHide(false);
+        } finally {
+            if (!signal.aborted) setIsLoading(false);
         }
     };
 
@@ -315,7 +217,7 @@ export default function TargetArea(props) {
 
     // refresh tts config
     useEffect(() => {
-        if (ttsServiceList && getServiceSouceType(ttsServiceList[0]) === ServiceSourceType.PLUGIN) {
+        if (ttsServiceList?.length && getServiceSouceType(ttsServiceList[0]) === ServiceSourceType.PLUGIN) {
             readTextFile(`plugins/tts/${getServiceName(ttsServiceList[0])}/info.json`, {
                 baseDir: BaseDirectory.AppConfig,
             }).then((infoStr) => {
@@ -326,26 +228,27 @@ export default function TargetArea(props) {
 
     // handle tts speak
     const handleSpeak = async () => {
+        if (!ttsServiceList?.length) throw Error('Service unavailable');
         const instanceKey = ttsServiceList[0];
         if (getServiceSouceType(instanceKey) === ServiceSourceType.PLUGIN) {
             const pluginConfig = serviceInstanceConfigMap[instanceKey];
-            if (!(targetLanguage in ttsPluginInfo.language)) {
+            if (!ttsPluginInfo?.language || !(resultLanguage in ttsPluginInfo.language)) {
                 throw new Error('Language not supported');
             }
             let [func, utils] = await invoke_plugin('tts', getServiceName(instanceKey));
-            let data = await func(result, ttsPluginInfo.language[targetLanguage], {
+            let data = await func(result, ttsPluginInfo.language[resultLanguage], {
                 config: pluginConfig,
                 utils,
             });
             speak(data);
         } else {
-            if (!(targetLanguage in builtinTtsServices[getServiceName(instanceKey)].Language)) {
+            if (!(resultLanguage in builtinTtsServices[getServiceName(instanceKey)].Language)) {
                 throw new Error('Language not supported');
             }
             const instanceConfig = serviceInstanceConfigMap[instanceKey];
             let data = await builtinTtsServices[getServiceName(instanceKey)].tts(
                 result,
-                builtinTtsServices[getServiceName(instanceKey)].Language[targetLanguage],
+                builtinTtsServices[getServiceName(instanceKey)].Language[resultLanguage],
                 {
                     config: instanceConfig,
                 }
@@ -664,117 +567,7 @@ export default function TargetArea(props) {
                                     variant='light'
                                     size='sm'
                                     isDisabled={typeof result !== 'string' || result === ''}
-                                    onPress={async () => {
-                                        setError('');
-                                        let newTargetLanguage = sourceLanguage;
-                                        if (sourceLanguage === 'auto') {
-                                            newTargetLanguage = detectLanguage;
-                                        }
-                                        let newSourceLanguage = targetLanguage;
-                                        if (sourceLanguage === 'auto') {
-                                            newSourceLanguage = 'auto';
-                                        }
-                                        if (whetherPluginService(currentTranslateServiceInstanceKey)) {
-                                            const pluginInfo =
-                                                pluginList['translate'][
-                                                    getServiceName(currentTranslateServiceInstanceKey)
-                                                ];
-                                            if (
-                                                newSourceLanguage in pluginInfo.language &&
-                                                newTargetLanguage in pluginInfo.language
-                                            ) {
-                                                setIsLoading(true);
-                                                setHide(true);
-                                                const instanceConfig =
-                                                    serviceInstanceConfigMap[currentTranslateServiceInstanceKey];
-                                                instanceConfig['enable'] = 'true';
-                                                const setHideOnce = invokeOnce(setHide);
-                                                let [func, utils] = await invoke_plugin(
-                                                    'translate',
-                                                    getServiceName(currentTranslateServiceInstanceKey)
-                                                );
-                                                func(
-                                                    result.trim(),
-                                                    pluginInfo.language[newSourceLanguage],
-                                                    pluginInfo.language[newTargetLanguage],
-                                                    {
-                                                        config: instanceConfig,
-                                                        detect: detectLanguage,
-                                                        setResult: (v) => {
-                                                            setResult(v);
-                                                            setHideOnce(false);
-                                                        },
-                                                        utils,
-                                                    }
-                                                ).then(
-                                                    (v) => {
-                                                        if (v === result) {
-                                                            setResult(v + ' ');
-                                                        } else {
-                                                            setResult(v.trim());
-                                                        }
-                                                        setIsLoading(false);
-                                                        if (v !== '') {
-                                                            setHideOnce(false);
-                                                        }
-                                                    },
-                                                    (e) => {
-                                                        setError(e.toString());
-                                                        setIsLoading(false);
-                                                    }
-                                                );
-                                            } else {
-                                                setError('Language not supported');
-                                            }
-                                        } else {
-                                            const LanguageEnum =
-                                                builtinServices[getServiceName(currentTranslateServiceInstanceKey)]
-                                                    .Language;
-                                            if (
-                                                newSourceLanguage in LanguageEnum &&
-                                                newTargetLanguage in LanguageEnum
-                                            ) {
-                                                setIsLoading(true);
-                                                setHide(true);
-                                                const instanceConfig =
-                                                    serviceInstanceConfigMap[currentTranslateServiceInstanceKey];
-                                                const setHideOnce = invokeOnce(setHide);
-                                                builtinServices[getServiceName(currentTranslateServiceInstanceKey)]
-                                                    .translate(
-                                                        result.trim(),
-                                                        LanguageEnum[newSourceLanguage],
-                                                        LanguageEnum[newTargetLanguage],
-                                                        {
-                                                            config: instanceConfig,
-                                                            detect: newSourceLanguage,
-                                                            setResult: (v) => {
-                                                                setResult(v);
-                                                                setHideOnce(false);
-                                                            },
-                                                        }
-                                                    )
-                                                    .then(
-                                                        (v) => {
-                                                            if (v === result) {
-                                                                setResult(v + ' ');
-                                                            } else {
-                                                                setResult(v.trim());
-                                                            }
-                                                            setIsLoading(false);
-                                                            if (v !== '') {
-                                                                setHideOnce(false);
-                                                            }
-                                                        },
-                                                        (e) => {
-                                                            setError(e.toString());
-                                                            setIsLoading(false);
-                                                        }
-                                                    );
-                                            } else {
-                                                setError('Language not supported');
-                                            }
-                                        }
-                                    }}
+                                    onPress={() => translate(true)}
                                 >
                                     <LuArrowLeftRight className='text-[16px]' />
                                 </Button>
@@ -786,11 +579,7 @@ export default function TargetArea(props) {
                                     variant='light'
                                     size='sm'
                                     className={`${error === '' && 'hidden'}`}
-                                    onPress={() => {
-                                        setError('');
-                                        setResult('');
-                                        translate();
-                                    }}
+                                    onPress={() => translate()}
                                 >
                                     <LuRefreshCw className='text-[16px]' />
                                 </Button>

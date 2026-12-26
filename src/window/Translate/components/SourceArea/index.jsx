@@ -156,8 +156,8 @@ export default function SourceArea(props) {
         const instanceKey = ttsServiceList[0];
         let detected = detectLanguage;
         if (detected === '') {
-            detected = await detect(sourceText);
-            setDetectLanguage(detected);
+            // 朗读的可能是尚未提交的草稿，检测结果只供本次朗读使用。
+            detected = await detect(sourceText, detectEngine);
         }
         if (getServiceSouceType(instanceKey) === ServiceSourceType.PLUGIN) {
             if (!ttsPluginInfo || !(detected in ttsPluginInfo.language)) {

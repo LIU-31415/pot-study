@@ -1,6 +1,6 @@
 import { beginTrace, claimTrace, traceCommit } from '../src/features/translate/diagnostics.js';
 import test from 'node:test';
-import { createSourceQueue, selectionText } from '../src/features/translate/source.js';
+import { createSourceQueue, quickTargetLanguage, selectionText } from '../src/features/translate/source.js';
 import assert from 'node:assert/strict';
 import { batches, cacheKey, createCache, sameSentenceGroup, numberedStream, markdown, runBatches } from '../src/features/study/engine.js';
 import { readOpenAIStream } from '../src/features/translate/stream.js';
@@ -162,6 +162,16 @@ test('1000 sentences need 50 calls but not 50 full list updates', async () => {
     assert.equal(frames.length, 3);
     assert.equal(result[999].dst, 'translated 999');
     assert.deepEqual(result, frames.at(-1));
+});
+
+test('quick translation waits for detection only in automatic mode and uses the effective target', () => {
+    const target = (detected, second = 'en') => quickTargetLanguage('auto', 'zh_cn', detected, second);
+    assert.equal(target(''), null);
+    assert.equal(target('zh_cn', null), null);
+    assert.equal(target('zh_cn'), 'en');
+    assert.equal(target('fr'), 'zh_cn');
+    assert.equal(target('failed'), 'zh_cn');
+    assert.equal(quickTargetLanguage('fr', 'zh_cn', '', null), 'zh_cn');
 });
 
 test('late OCR and detection are invalidated by the next input', async () => {

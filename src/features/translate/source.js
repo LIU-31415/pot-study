@@ -18,6 +18,14 @@ export function createSourceQueue() {
     };
 }
 
+// 快捷翻译在自动模式下等检测结束再发请求。检测失败时仍使用用户指定的目标语言。
+export function quickTargetLanguage(source, target, detected, second) {
+    if (!source || !target) return null;
+    if (source !== 'auto') return target;
+    if (!detected) return null;
+    return detected === target ? second : target;
+}
+
 export function selectionText(text, previous, incremental, joinLines) {
     const raw = String(text ?? '');
     const value = joinLines
