@@ -106,6 +106,29 @@ export async function runBatches({ sentences, request, publish, failed, signal, 
     return !signal.aborted && rows.every((row) => !row.error) ? rows : null;
 }
 
+// 补译沿用分批、限流和取消逻辑。模型按本次请求从 1 编号，界面和缓存仍按原文顺序。
+export async function retryFailed(rows, options) {
+    const indices = [];
+    rows.forEach((row, i) => {
+        if (row.error) indices.push(i);
+    });
+    if (!indices.length) return rows;
+
+    let merged;
+    const complete = await runBatches({
+        ...options,
+        sentences: indices.map((i) => rows[i].src),
+        publish(updates) {
+            merged = rows.slice();
+            indices.forEach((i, offset) => {
+                merged[i] = updates[offset];
+            });
+            options.publish(merged);
+        },
+    });
+    return complete ? merged : null;
+}
+
 // 一个分组通常只有正在接收流式结果的那几行发生变化。
 export function sameSentenceGroup(a, b) {
     if (a.start !== b.start || a.rows.length !== b.rows.length || a.appFontSize !== b.appFontSize ||

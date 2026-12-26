@@ -2,7 +2,16 @@ import { beginTrace, claimTrace, traceCommit } from '../src/features/translate/d
 import test from 'node:test';
 import { createSourceQueue, selectionText } from '../src/features/translate/source.js';
 import assert from 'node:assert/strict';
-import { batches, cacheKey, createCache, sameSentenceGroup, numberedStream, markdown, runBatches } from '../src/features/study/engine.js';
+import {
+    batches,
+    cacheKey,
+    createCache,
+    sameSentenceGroup,
+    numberedStream,
+    markdown,
+    runBatches,
+    retryFailed,
+} from '../src/features/study/engine.js';
 import { quickTargetLanguage, reorderVisibleServices } from '../src/features/translate/quick.js';
 import { readOpenAIStream } from '../src/features/translate/stream.js';
 
@@ -75,6 +84,87 @@ test('failed streams cannot leak partial translations into either Markdown forma
         assert.doesNotMatch(output, /incomplete/);
         assert.match(output, /translated 30/);
     }
+});
+
+const incompleteRows = (size, failed) =>
+    sentences(size).map((src, i) =>
+        failed(i) ? { src, dst: '', error: 'error' } : { src, dst: 'original ' + src, error: '' }
+    );
+
+test('retry sends only missing sentences and preserves order, row identity and immutable snapshots', async () => {
+    const rows = incompleteRows(100, (i) => i === 4 || i === 61);
+    const frames = [];
+    const result = await retryFailed(rows, {
+        ...options,
+        publish: (frame) => frames.push(frame),
+        request: async (items, send) => {
+            assert.deepEqual(items, ['4', '61']);
+            send('1. part');
+            send('1. first\n2. second');
+        },
+    });
+    assert.equal(result, frames.at(-1));
+    assert.equal(result[4].dst, 'first');
+    assert.equal(result[61].dst, 'second');
+    assert.equal(rows[4].error, 'error');
+    assert.equal(frames[0][4].dst, '');
+    assert.equal(frames[0][4].error, '');
+    for (const frame of frames) {
+        assert.equal(frame.length, rows.length);
+        rows.forEach((row, i) => {
+            if (!row.error) assert.equal(frame[i], row);
+        });
+    }
+});
+
+test('a second retry sends only the rows still missing and never exports a failed fragment', async () => {
+    let rows = incompleteRows(5, (i) => i % 2 === 0);
+    const retry = (request) => retryFailed(rows, { ...options, request, publish: (frame) => (rows = frame) });
+    assert.equal(await retry(async (_, send) => send('1. A\n3. C')), null);
+    assert.equal(
+        await retry(async (items, send) => {
+            assert.deepEqual(items, ['2']);
+            send('1. unfinished');
+            throw Error('interrupted');
+        }),
+        null
+    );
+    assert.doesNotMatch(markdown(rows, 'both'), /unfinished/);
+    const complete = await retry(async (items, send) => {
+        assert.deepEqual(items, ['2']);
+        send('1. B');
+    });
+    assert.deepEqual(
+        complete.map((row) => row.dst),
+        ['A', 'original 1', 'B', 'original 3', 'C']
+    );
+    assert.equal(await retry(() => assert.fail('unexpected request')), complete);
+});
+
+test('retry keeps the concurrency cap and ignores late replies after cancellation', async () => {
+    const rows = incompleteRows(200, (i) => i % 2 === 0);
+    const ctrl = new AbortController();
+    const releases = [];
+    const frames = [];
+    const run = retryFailed(rows, {
+        ...options,
+        signal: ctrl.signal,
+        publish: (frame) => frames.push(frame),
+        request: (items, send) =>
+            new Promise((resolve) => {
+                releases.push(() => {
+                    send(translate(items));
+                    resolve();
+                });
+            }),
+    });
+    assert.equal(releases.length, 3);
+    ctrl.abort();
+    releases.forEach((resolve) => resolve());
+    assert.equal(await run, null);
+    assert.equal(frames.length, 1);
+    assert.equal(frames[0][0].dst, '');
+    assert.equal(frames[0][1], rows[1]);
 });
 
 test('cancellation stops scheduling and publishing', async () => {
