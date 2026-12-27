@@ -41,7 +41,19 @@ import {
 const SentenceRow = React.memo(function SentenceRow({ p, i, toggleSelect, selected, appFontSize, isLoading }) {
     return (
         <div
-            onClick={() => toggleSelect(i)}
+            onClick={(event) => {
+                // 拖选文字结束时也会触发 click。双击的第二次点击仍需抵消第一次勾选。
+                const selection = window.getSelection();
+                if (
+                    event.detail === 1 &&
+                    selection &&
+                    !selection.isCollapsed &&
+                    selection.containsNode(event.currentTarget, true)
+                ) {
+                    return;
+                }
+                toggleSelect(i);
+            }}
             className={`my-0.5 py-2 px-2 -mx-2 rounded-lg border-b last:border-0 cursor-pointer transition-colors ${
                 selected ? 'bg-primary/10 border-transparent' : 'border-default-100 hover:bg-default-100/60'
             }`}
