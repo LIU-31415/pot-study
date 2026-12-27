@@ -116,11 +116,13 @@ export default function Translate() {
             reorderVisibleServices(translateServiceInstanceList, visibleKeys, source.index, destination.index)
         );
     };
-    // 固定窗口后立即取消已有的延迟关闭，避免切换模式时被上一轮失焦事件关掉。
+    // 收到有效的新请求或固定窗口时，取消上一轮失焦安排的关闭。
+    const cancelPendingClose = useRef(null);
     useEffect(() => {
         if (!closeOnBlur || pinned) return;
         let timer, active = true;
         const cancel = () => clearTimeout(timer);
+        cancelPendingClose.current = cancel;
         const listeners = [
             appWindow.listen('tauri://blur', () => {
                 if (!active) return;
@@ -132,6 +134,7 @@ export default function Translate() {
         ];
         return () => {
             active = false;
+            cancelPendingClose.current = null;
             cancel();
             listeners.forEach((listener) => listener.then((off) => off()));
         };
@@ -269,6 +272,7 @@ export default function Translate() {
                     <div>
                         {
                             <SourceArea
+                                onRequest={() => cancelPendingClose.current?.()}
                                 pluginList={pluginList}
                                 serviceInstanceConfigMap={serviceInstanceConfigMap}
                             />
