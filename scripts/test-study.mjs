@@ -11,6 +11,7 @@ import {
     markdown,
     runBatches,
     retryFailed,
+    retranslateSelected,
 } from '../src/features/study/engine.js';
 import { quickTargetLanguage, reorderVisibleServices } from '../src/features/translate/quick.js';
 import { readOpenAIStream } from '../src/features/translate/stream.js';
@@ -90,6 +91,78 @@ const incompleteRows = (size, failed) =>
     sentences(size).map((src, i) =>
         failed(i) ? { src, dst: '', error: 'error' } : { src, dst: 'original ' + src, error: '' }
     );
+
+test('selected retranslation sends only the chosen rows in document order, including offscreen rows', async () => {
+    const rows = incompleteRows(100, (i) => i === 61);
+    const selected = new Set([61, 4]);
+    const calls = [];
+    const updated = await retranslateSelected(rows, selected, {
+        ...options,
+        request: async (items, send) => {
+            calls.push(items);
+            send(translate(items));
+        },
+    });
+    assert.deepEqual(calls, [['4', '61']]);
+    assert.deepEqual([...selected], [61, 4]);
+    assert.equal(updated[4].dst, 'translated 4');
+    assert.equal(updated[61].dst, 'translated 61');
+    assert.equal(rows[61].error, 'error');
+    rows.forEach((row, i) => {
+        if (!selected.has(i)) assert.equal(updated[i], row);
+    });
+    const again = await retranslateSelected(updated, new Set([4]), {
+        ...options,
+        request: async (items, send) => {
+            calls.push(items);
+            send('1. newer');
+        },
+    });
+    assert.deepEqual(calls[1], ['4']);
+    assert.equal(again[4].dst, 'newer');
+    assert.equal(again[61], updated[61]);
+});
+
+test('failed selected sentences keep good translations and cannot overwrite a complete cache entry', async () => {
+    let rows = incompleteRows(4, (i) => i === 3);
+    const refresh = (indices, request) => retranslateSelected(rows, new Set(indices), {
+        ...options, request, retainedMessage: 'kept', publish: (frame) => (rows = frame),
+    });
+    assert.equal(await refresh([0, 2], async (_, send) => send('1. new')), null);
+    assert.equal(rows[0].dst, 'new');
+    assert.equal(rows[2].refreshError, 'kept');
+    assert.equal(rows[2].dst, 'original 2');
+    assert.equal(await refresh([2], async (_, send) => {
+        send('1. broken');
+        throw Error('interrupted');
+    }), null);
+    assert.doesNotMatch(markdown(rows, 'both'), /broken/);
+    assert.equal(await refresh([2], async (_, send) => send('1. fixed')), null);
+    assert.equal(rows[2].refreshError, undefined);
+    assert.equal(rows[3].error, 'error');
+    const result = await refresh([3], async (_, send) => send('1. done'));
+    assert.deepEqual(result.map((row) => row.dst), ['new', 'original 1', 'fixed', 'done']);
+});
+
+test('stale or cancelled selection never falls back to the whole text or publishes a late result', async () => {
+    const ctrl = new AbortController();
+    let calls = 0, published = 0;
+    for (const indices of [[], [1, 9], [1]]) {
+        const result = await retranslateSelected(incompleteRows(3, () => false), new Set(indices), {
+            ...options,
+            signal: ctrl.signal,
+            publish: () => published++,
+            request: async (items, send) => {
+                calls++;
+                ctrl.abort();
+                send(translate(items));
+            },
+        });
+        assert.equal(result, null);
+    }
+    assert.equal(calls, 1);
+    assert.equal(published, 0);
+});
 
 test('retry sends only missing sentences and preserves order, row identity and immutable snapshots', async () => {
     const rows = incompleteRows(100, (i) => i === 4 || i === 61);

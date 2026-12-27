@@ -535,6 +535,8 @@
             "study_partial": "已译 {{done}} / {{total}} 句",
             "study_retry_failed": "补译剩余 {{count}} 句",
             "study_refresh_all": "整篇重译",
+            "study_refresh_selected": "重译选中的 {{count}} 句",
+            "study_refresh_retained": "重译失败，已保留原译文",
             "study_retry_original": "恢复原翻译配置后可补译",
             "study_export_prefix": "译文",
             "study_export_prefix_both": "原文译文",

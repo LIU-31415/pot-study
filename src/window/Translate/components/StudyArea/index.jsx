@@ -34,9 +34,12 @@ import {
     markdown,
     runBatches,
     retryFailed,
+    retranslateSelected,
     sameSentenceGroup,
     shortModel,
 } from '../../../../features/study/engine';
+
+const MIXED_MODELS = Symbol('mixed models');
 
 const SentenceRow = React.memo(function SentenceRow({ p, i, toggleSelect, selected, appFontSize, isLoading }) {
     return (
@@ -69,6 +72,7 @@ const SentenceRow = React.memo(function SentenceRow({ p, i, toggleSelect, select
                 style={{ fontSize: `${appFontSize}px` }}
             >
                 {p.error || p.dst || (isLoading ? '…' : '')}
+                {p.refreshError && <div role='status' className='text-xs text-danger'>{p.refreshError}</div>}
             </div>
         </div>
     );
@@ -211,13 +215,13 @@ export default function StudyArea() {
     const [batchInfo, setBatchInfo] = useState('');
     const [selected, setSelected] = useState(() => new Set());
     const [copied, setCopied] = useState(false);
-    // 导出时读 ref，避开按钮 onPress 可能缓存旧闭包的问题
+    // 重译和导出都以点击时的选区为准，避开按钮 onPress 缓存的旧闭包。
     const selectedRef = useRef(selected);
     const pairsRef = useRef([]);
-    useEffect(() => {
+    React.useLayoutEffect(() => {
         selectedRef.current = selected;
     }, [selected]);
-    useEffect(() => {
+    React.useLayoutEffect(() => {
         pairsRef.current = pairs;
         traceCommit(pairs);
     }, [pairs]);
@@ -228,7 +232,7 @@ export default function StudyArea() {
     const cacheRef = useRef(null);
     if (!cacheRef.current) cacheRef.current = createCache();
     const { get: touchCache, put: writeCache } = cacheRef.current;
-    // 只保留当前显示结果的来源，不能把另一模型的译文补进来。
+    // 仅单一配置生成的完整译文可以写入整篇缓存。
     const [resultKey, setResultKey] = useState(null);
 
     // 关窗口或切模式时取消在途请求
@@ -300,20 +304,23 @@ export default function StudyArea() {
     // 工具栏回调可能晚于切换配置触发。让这一轮的模型、密钥和缓存键始终对应。
     const activeRef = useRef(null);
     activeRef.current = { service: active, key: currentKey };
-    const modelChanged = ready && resultKey !== null && resultKey !== currentKey;
+    const modelChanged = ready && resultKey !== null && resultKey !== MIXED_MODELS && resultKey !== currentKey;
     const failedCount = React.useMemo(
         () => (isLoading ? 0 : pairs.reduce((n, row) => n + (row.error ? 1 : 0), 0)),
         [isLoading, pairs]
     );
     const partial = failedCount > 0 && failedCount < pairs.length;
-    const canRetry = partial && ready && resultKey === currentKey;
+    const canRetry = partial && ready && (resultKey === currentKey || resultKey === MIXED_MODELS);
 
     const runTranslate = async ({ trace = null, refresh = false, retry = false }) => {
-        if (!ready || (retry && !canRetry)) return;
+        if (!ready || (retry && !canRetry) || (refresh && isLoading)) return;
         const { service: snapshot, key: cacheKey } = activeRef.current;
         if (cacheKey !== currentKey) return;
         abortRef.current?.abort();
-        setResultKey(cacheKey);
+        const selection = refresh && selectedRef.current.size ? selectedRef.current : null;
+        const rows = pairsRef.current;
+        const mixed = (selection || retry) && resultKey !== cacheKey;
+        if (!selection) setResultKey(mixed ? MIXED_MODELS : cacheKey);
         // 手动重译和补译都要绕过之前的缓存，只有完整成功后才替换。
         const cached = refresh || retry ? undefined : touchCache(cacheKey);
         if (cached) {
@@ -333,8 +340,8 @@ export default function StudyArea() {
         setError('');
         setIsLoading(true);
 
-        const sentences = retry ? null : splitSentences(sourceText);
-        const count = batches(sentences?.length ?? failedCount).length;
+        const sentences = retry || selection ? null : splitSentences(sourceText);
+        const count = batches(selection?.size ?? sentences?.length ?? failedCount).length;
         setBatchInfo(count > 1 ? t('translate.study_batches', { n: count }) : '');
         const request = async (items, setResult) => {
             const LanguageEnum = openai.Language;
@@ -373,6 +380,7 @@ export default function StudyArea() {
                 request,
                 signal: controller.signal,
                 failed: t('translate.study_failed'),
+                retainedMessage: t('translate.study_refresh_retained'),
                 publish: (rows) => {
                     if (runId.current === id) {
                         trace?.observe(rows);
@@ -380,13 +388,16 @@ export default function StudyArea() {
                     }
                 },
             };
-            const result = retry
-                ? await retryFailed(pairs, options)
-                : await runBatches({ ...options, sentences });
+            let result;
+            if (selection) result = await retranslateSelected(rows, selection, options);
+            else if (retry) result = await retryFailed(rows, options);
+            else result = await runBatches({ ...options, sentences });
             if (runId.current === id) {
+                const singleModel = !mixed || (selection?.size === rows.length && !!result);
+                if (selection) setResultKey(singleModel ? cacheKey : MIXED_MODELS);
                 if (result) {
                     trace?.finish('complete');
-                    writeCache(cacheKey, result);
+                    if (singleModel) writeCache(cacheKey, result);
                     info('[perf] study complete: ' + result.length);
                 } else if (!controller.signal.aborted) info('[perf] study incomplete');
             }
@@ -398,7 +409,8 @@ export default function StudyArea() {
 
     // 换模型或换服务时，这段文字要是用新选的模型翻过，直接切过去看，不发请求
     useEffect(() => {
-        if (!ready || !active?.model || !pairsRef.current.length || currentKey === resultKey) return;
+        // 已勾选时保留眼前的全文，切模型后仍能只重译所选句子。
+        if (!ready || !active?.model || !pairsRef.current.length || selectedRef.current.size || currentKey === resultKey) return;
         const cached = touchCache(currentKey);
         if (cached) {
             // 切过去的同时要把上一个模型的任务收尾，否则 spinner 会一直转
@@ -481,7 +493,9 @@ export default function StudyArea() {
         .filter((g) => g.list.length > 0);
     // 有得选才做下拉：多个服务，或者某个服务下不止一个模型
     const hasChoice = studyList.length > 1 || studyList.some((s) => (serviceModels[s.id]?.length ?? 0) > 1);
-    // 当前选的模型和上次实际翻的不是同一个：提示重译，但不自动发请求
+    const refreshLabel = selected.size
+        ? t('translate.study_refresh_selected', { count: selected.size })
+        : t('translate.study_refresh_all');
 
     // 导出：选中了就只导选中的，没选就导全部
     const canExport = !isLoading && pairs.some((p, i) => p.dst && (!selected.size || selected.has(i)));
@@ -541,10 +555,10 @@ export default function StudyArea() {
         <>
             <Card
                 shadow='none'
-                className='bg-content1 rounded-[14px]'
+                className='bg-content1 rounded-[14px] overflow-visible'
             >
-                <CardHeader className='flex justify-between pl-0 pr-2 pt-2.5 pb-1 bg-content1 rounded-t-[14px]'>
-                    <div className='flex items-center gap-2 pl-2 text-[13px] text-default-500 min-w-0'>
+                <CardHeader className='sticky top-0 z-10 flex flex-wrap justify-between gap-y-1 pl-0 pr-2 pt-2.5 pb-1 bg-content1 rounded-t-[14px]'>
+                    <div className='flex items-center gap-2 pl-2 text-[13px] text-default-500 min-w-0 max-w-full'>
                         {hasChoice ? (
                             <Popover
                                 isOpen={menuOpen}
@@ -687,7 +701,7 @@ export default function StudyArea() {
                             />
                         )}
                     </div>
-                    <div className='flex items-center gap-1 shrink-0'>
+                    <div className='ml-auto flex flex-wrap justify-end items-center gap-1'>
                         {/* 复制/导出的内容形态：切换后立即影响下一次复制与保存 */}
                         <div className='flex items-center rounded-full bg-default-100 p-[2px] text-[11px] shrink-0 mr-0.5'>
                             <button
@@ -740,25 +754,27 @@ export default function StudyArea() {
                             </Button>
                         </Tooltip>
                         <Tooltip
+                            isDisabled={selected.size > 0}
                             content={
                                 modelChanged
                                     ? t('translate.study_retranslate_new', {
                                           name: shortModel(modelLabel),
                                       })
-                                    : t('translate.study_refresh_all')
+                                    : refreshLabel
                             }
                         >
                             <Button
-                                isIconOnly
-                                variant={modelChanged ? 'flat' : 'light'}
-                                color={modelChanged ? 'primary' : 'default'}
+                                isIconOnly={!selected.size}
+                                variant={modelChanged || selected.size ? 'flat' : 'light'}
+                                color={modelChanged || selected.size ? 'primary' : 'default'}
                                 size='sm'
                                 className='rounded-full'
-                                aria-label={t('translate.study_refresh_all')}
-                                isDisabled={!ready}
+                                aria-label={refreshLabel}
+                                isDisabled={!ready || isLoading}
                                 onPress={() => runTranslate({ refresh: true })}
                             >
                                 <LuRefreshCw className='text-[15px]' />
+                                {selected.size > 0 && refreshLabel}
                             </Button>
                         </Tooltip>
                     </div>
@@ -784,7 +800,7 @@ export default function StudyArea() {
                         )}
                     </div>
                 )}
-                <CardBody className='bg-content1 px-3 pt-2 pb-0.5'>
+                <CardBody className='bg-content1 rounded-b-[14px] px-3 pt-2 pb-0.5'>
                     {error ? (
                         <div className='text-[13px] text-danger py-2 break-all'>{error}</div>
                     ) : studyList.length === 0 ? (

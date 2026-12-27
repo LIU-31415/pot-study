@@ -126,7 +126,33 @@ export async function retryFailed(rows, options) {
             options.publish(merged);
         },
     });
-    return complete ? merged : null;
+    return complete && !merged.some((row) => row.refreshError) ? merged : null;
+}
+
+// 按原文顺序重新编号。等本次请求结束再替换，避免中断时把半句当成新译文。
+export async function retranslateSelected(rows, selected, options) {
+    const indices = [];
+    rows.forEach((_, i) => {
+        if (selected.has(i)) indices.push(i);
+    });
+    if (!indices.length || indices.length !== selected.size || options.signal.aborted) return null;
+
+    let updates;
+    await runBatches({
+        ...options,
+        sentences: indices.map((i) => rows[i].src),
+        publish: (frame) => (updates = frame),
+    });
+    if (options.signal.aborted) return null;
+    const merged = rows.slice();
+    indices.forEach((i, offset) => {
+        const update = updates[offset];
+        merged[i] = update.error && rows[i].dst
+            ? { ...rows[i], refreshError: options.retainedMessage || options.failed }
+            : update;
+    });
+    options.publish(merged);
+    return merged.every((row) => row.dst && !row.error && !row.refreshError) ? merged : null;
 }
 
 // 一个分组通常只有正在接收流式结果的那几行发生变化。
