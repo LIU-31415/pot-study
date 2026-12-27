@@ -9,8 +9,77 @@ use crate::APP;
 #[cfg(target_os = "macos")]
 use dirs::cache_dir;
 use log::{info, warn};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use tauri::{Emitter, Listener, Manager, WebviewWindow as Window};
+
+type WindowTask = Box<dyn FnOnce() -> tauri::Result<()> + Send>;
+
+// WebView2 创建期间仍会派发 Windows 热键。主线程上的 run_on_main_thread 会立即
+// 执行，不能单靠它防止嵌套建窗。只在出入队时持锁，回调里可以继续提交请求。
+#[derive(Default)]
+struct WindowQueue {
+    active: bool,
+    tasks: VecDeque<WindowTask>,
+}
+
+impl WindowQueue {
+    fn push(&mut self, task: WindowTask) -> bool {
+        self.tasks.push_back(task);
+        !std::mem::replace(&mut self.active, true)
+    }
+
+    fn next(&mut self) -> Option<WindowTask> {
+        let next = self.tasks.pop_front();
+        self.active = next.is_some();
+        next
+    }
+}
+
+pub(crate) fn schedule(task: impl FnOnce() -> tauri::Result<()> + Send + 'static) {
+    static QUEUE: Mutex<WindowQueue> = Mutex::new(WindowQueue {
+        active: false,
+        tasks: VecDeque::new(),
+    });
+    if !QUEUE.lock().unwrap().push(Box::new(task)) {
+        return;
+    }
+    let result = APP.get().unwrap().run_on_main_thread(|| loop {
+        let task = QUEUE.lock().unwrap().next();
+        let Some(task) = task else { break };
+        if let Err(error) = task() {
+            warn!("Window request failed: {error}");
+        }
+    });
+    if let Err(error) = result {
+        *QUEUE.lock().unwrap() = WindowQueue::default();
+        warn!("Failed to schedule window request: {error}");
+    }
+}
+
+#[test]
+fn nested_window_requests_wait_for_build_and_resume_after_idle() {
+    let order = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let record = |i| -> WindowTask {
+        let order = order.clone();
+        Box::new(move || {
+            order.lock().unwrap().push(i);
+            Ok(())
+        })
+    };
+    let mut queue = WindowQueue::default();
+    assert!(queue.push(record(1)));
+    let building = queue.next().unwrap();
+    assert!(!queue.push(record(2)));
+    assert!(!queue.push(record(3)));
+    building().unwrap();
+    while let Some(next) = queue.next() {
+        next().unwrap();
+    }
+    assert_eq!(*order.lock().unwrap(), vec![1, 2, 3]);
+    assert!(queue.push(record(4)));
+}
 
 // 显示器坐标使用物理像素，右边界与下边界属于相邻屏幕。
 fn contains_cursor(origin: (i32, i32), size: (u32, u32), x: i32, y: i32) -> bool {
@@ -28,27 +97,35 @@ fn monitor_edges_and_negative_origins() {
     assert!(contains_cursor((0, 0), (2560, 1440), 0, 0));
 }
 
-fn build_window(label: &str, title: &str, initial: Option<&str>) -> (Window, bool) {
+fn build_window(label: &str, title: &str, initial: Option<&str>) -> tauri::Result<(Window, bool)> {
     // 埋点：从进入这个函数到 webview 创建完成（含显示器枚举、WebView2 初始化）
     let started = std::time::Instant::now();
 
     let app_handle = APP.get().unwrap();
     match app_handle.get_webview_window(label) {
         Some(v) => {
+            // 截图窗口等底图加载完才显示，重复请求只切换后续动作。
+            if label == "screenshot" {
+                return Ok((v, true));
+            }
+            // 最小化时 WebView 可能仍报告有焦点。隐藏模式下主动请求输入也应恢复窗口。
+            let hidden = label == "translate"
+                && initial != Some("[INPUT_TRANSLATE]")
+                && crate::config::get_bool("translate_hide_window") == Some(true);
+            if !hidden && v.is_minimized().unwrap_or(false) {
+                v.unminimize()?;
+            }
             if label == "translate" && PREWARMED.swap(false, std::sync::atomic::Ordering::AcqRel) {
                 // 预热或重置后的首次划词仍需按当前模式设置位置与尺寸。
-                return (v, false);
+                return Ok((v, false));
             }
             // 重复翻译时，前台窗口无需恢复、显示和抢焦点。隐藏模式由前端决定何时显示。
-            if label == "translate"
-                && (v.is_focused().unwrap_or(false)
-                    || crate::config::get_bool("translate_hide_window") == Some(true))
+            if hidden
+                || (label == "translate" && v.is_visible()? && v.is_focused().unwrap_or(false))
             {
-                return (v, true);
+                return Ok((v, true));
             }
-            // 先恢复最小化的窗口，再请求焦点。
-            let _ = v.unminimize();
-            let _ = v.show();
+            v.show()?;
             // Windows 的前台锁定会让 set_focus 返回成功但窗口仍在后面，
             // 表现就是“窗口明明开着却看不见”。置顶再取消能可靠地提到最前。
             // translate 窗口跳过：它的置顶状态由学习模式钉住和用户配置控制，
@@ -59,7 +136,7 @@ fn build_window(label: &str, title: &str, initial: Option<&str>) -> (Window, boo
             }
             // 不用 unwrap：焦点抢不到不应该 panic 掉整个命令
             let _ = v.set_focus();
-            (v, true)
+            Ok((v, true))
         }
         None => {
             if label == "translate" {
@@ -106,7 +183,7 @@ fn build_window(label: &str, title: &str, initial: Option<&str>) -> (Window, boo
                     }
                 }
             }
-            let window = builder.build().unwrap();
+            let window = builder.build()?;
             info!(
                 "[perf] window '{}' webview created in {}ms",
                 label,
@@ -116,7 +193,7 @@ fn build_window(label: &str, title: &str, initial: Option<&str>) -> (Window, boo
             if label != "translate" {
                 position_on_cursor_monitor(&window);
             }
-            (window, false)
+            Ok((window, false))
         }
     }
 }
@@ -124,8 +201,11 @@ fn build_window(label: &str, title: &str, initial: Option<&str>) -> (Window, boo
 static PREWARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn prewarm_translation() {
-    build_window("translate", "Translate", None);
-    mark_prewarmed();
+    schedule(|| {
+        build_window("translate", "Translate", None)?;
+        mark_prewarmed();
+        Ok(())
+    });
 }
 
 pub fn mark_prewarmed() {
@@ -175,7 +255,7 @@ pub fn config_ready(window: Window) {
 
 pub fn config_window() {
     let app = APP.get().unwrap();
-    let _ = app.run_on_main_thread(move || {
+    schedule(move || {
         let started = std::time::Instant::now();
         if let Some(window) = app.get_webview_window("config") {
             if CONFIG_READY.load(Ordering::Acquire) {
@@ -186,11 +266,11 @@ pub fn config_window() {
                     started.elapsed().as_millis()
                 );
             }
-            return;
+            return Ok(());
         }
         CONFIG_READY.store(false, Ordering::Release);
         let epoch = CONFIG_EPOCH.fetch_add(1, Ordering::Relaxed) + 1;
-        let (window, _) = build_window("config", "Config", None);
+        let (window, _) = build_window("config", "Config", None)?;
         let _ = window.center();
         // 前端异常时也允许用户看到错误或关闭窗口，不让隐藏窗口永久占用托盘入口。
         tauri::async_runtime::spawn(async move {
@@ -204,6 +284,7 @@ pub fn config_window() {
                 }
             });
         });
+        Ok(())
     });
 }
 
@@ -324,11 +405,11 @@ fn saved_position_uses_target_dpi_and_rejects_missing_or_offscreen_coordinates()
     );
 }
 
-pub(crate) fn translate_window(text: &str) -> Window {
+pub(crate) fn translate_window(text: &str) -> tauri::Result<Window> {
     use mouse_position::mouse_position::Mouse;
-    let (window, exists) = build_window("translate", "Translate", Some(text));
+    let (window, exists) = build_window("translate", "Translate", Some(text))?;
     if exists {
-        return window;
+        return Ok(window);
     }
 
     let (width, height) = translate_size();
@@ -361,7 +442,7 @@ pub(crate) fn translate_window(text: &str) -> Window {
     let Some(screen) = screen else {
         let _ = window.set_size(tauri::LogicalSize::new(width as f64, height as f64));
         let _ = window.center();
-        return window;
+        return Ok(window);
     };
     let size = tauri::LogicalSize::new(width as f64, height as f64)
         .to_physical::<u32>(screen.scale_factor());
@@ -395,7 +476,7 @@ pub(crate) fn translate_window(text: &str) -> Window {
         warn!("Failed to place translation window: {error}");
         let _ = window.center();
     }
-    window
+    Ok(window)
 }
 
 /// 取当前选区写入状态，返回本次要发给前端的文本。
@@ -421,10 +502,13 @@ pub fn image_translate() {
 }
 
 pub fn recognize_window() {
-    let (window, exists) = build_window("recognize", "Recognize", None);
+    schedule(show_recognize);
+}
+
+fn show_recognize() -> tauri::Result<()> {
+    let (window, exists) = build_window("recognize", "Recognize", None)?;
     if exists {
-        window.emit_to("recognize", "new_image", "").unwrap();
-        return;
+        return window.emit_to("recognize", "new_image", "");
     }
     let width = match get_i64("recognize_window_width") {
         Some(v) => v,
@@ -446,37 +530,45 @@ pub fn recognize_window() {
         .flatten()
         .or_else(|| window.primary_monitor().ok().flatten());
     let dpi = monitor.as_ref().map_or(1.0, |m| m.scale_factor());
-    window
-        .set_size(tauri::PhysicalSize::new(
-            (width as f64) * dpi,
-            (height as f64) * dpi,
-        ))
-        .unwrap();
-    window.center().unwrap();
+    window.set_size(tauri::PhysicalSize::new(
+        (width as f64) * dpi,
+        (height as f64) * dpi,
+    ))?;
+    window.center()?;
     // 新建窗口默认 visible(false)，不 show 就只剩任务栏图标
     let _ = window.show();
     let _ = window.set_focus();
-    window.emit_to("recognize", "new_image", "").unwrap();
+    window.emit_to("recognize", "new_image", "")
 }
 
 #[cfg(not(target_os = "macos"))]
-fn screenshot_window() -> Window {
-    let (window, _exists) = build_window("screenshot", "Screenshot", None);
-
-    window.set_skip_taskbar(true).unwrap();
-    #[cfg(target_os = "macos")]
-    {
-        let monitor = window.current_monitor().unwrap().unwrap();
-        let size = monitor.size();
-        window.set_decorations(false).unwrap();
-        window.set_size(*size).unwrap();
+fn screenshot_window(translate: bool) -> tauri::Result<()> {
+    static TRANSLATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let (window, exists) = build_window("screenshot", "Screenshot", None)?;
+    TRANSLATE.store(translate, Ordering::Release);
+    // 同一个截图窗口只监听一次，重复呼出以最后选择的识别或翻译操作为准。
+    if exists {
+        return Ok(());
     }
 
-    #[cfg(not(target_os = "macos"))]
-    window.set_fullscreen(true).unwrap();
-
-    window.set_always_on_top(true).unwrap();
-    window
+    window.set_skip_taskbar(true)?;
+    window.set_fullscreen(true)?;
+    window.set_always_on_top(true)?;
+    let listener = window.once("success", |_| {
+        if TRANSLATE.load(Ordering::Acquire) {
+            image_translate();
+        } else {
+            recognize_window();
+        }
+    });
+    // Esc 或右键取消时不会收到 success，移除监听以免下一次截图触发两次。
+    let app = window.app_handle().clone();
+    window.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            app.unlisten(listener);
+        }
+    });
+    Ok(())
 }
 
 pub fn ocr_recognize() {
@@ -504,12 +596,7 @@ pub fn ocr_recognize() {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let window = screenshot_window();
-        let window_ = window.clone();
-        window.listen("success", move |event| {
-            recognize_window();
-            window_.unlisten(event.id())
-        });
+        schedule(|| screenshot_window(false));
     }
 }
 pub fn ocr_translate() {
@@ -538,23 +625,21 @@ pub fn ocr_translate() {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let window = screenshot_window();
-        let window_ = window.clone();
-        window.listen("success", move |event| {
-            image_translate();
-            window_.unlisten(event.id())
-        });
+        schedule(|| screenshot_window(true));
     }
 }
 
 #[tauri::command(async)]
 pub fn updater_window() {
-    let (window, _exists) = build_window("updater", "Updater", None);
-    window
-        .set_min_size(Some(tauri::LogicalSize::new(600, 400)))
-        .unwrap();
-    window.set_size(tauri::LogicalSize::new(600, 400)).unwrap();
-    window.center().unwrap();
-    let _ = window.show();
-    let _ = window.set_focus();
+    schedule(|| {
+        let (window, exists) = build_window("updater", "Updater", None)?;
+        if !exists {
+            window.set_min_size(Some(tauri::LogicalSize::new(600, 400)))?;
+            window.set_size(tauri::LogicalSize::new(600, 400))?;
+            window.center()?;
+            window.show()?;
+            window.set_focus()?;
+        }
+        Ok(())
+    });
 }

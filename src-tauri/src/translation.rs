@@ -152,6 +152,10 @@ pub fn diagnostics_enabled() -> bool {
 
 // 首次挂载读快照，已打开的窗口收事件。二者使用同一编号，避免重复派发。
 pub fn dispatch(mode: &'static str, text: String, selection: bool) {
+    crate::window::schedule(move || present(mode, text, selection));
+}
+
+fn present(mode: &'static str, text: String, selection: bool) -> tauri::Result<()> {
     let app = APP.get().unwrap();
     let start = diagnostics_enabled().then(Instant::now);
     let request = {
@@ -173,7 +177,7 @@ pub fn dispatch(mode: &'static str, text: String, selection: bool) {
         }
         current.clone()
     };
-    let window = translate_window(&request.text);
+    let window = translate_window(&request.text)?;
     if request.text == "[INPUT_TRANSLATE]"
         && crate::config::get_str("translate_window_position")
             .as_deref()
@@ -191,6 +195,7 @@ pub fn dispatch(mode: &'static str, text: String, selection: bool) {
             start.elapsed().as_micros()
         );
     }
+    sent
 }
 
 // 识别窗口直接交给本进程，避免绕行本地 HTTP 接口及传递服务端令牌。

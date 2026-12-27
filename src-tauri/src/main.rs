@@ -173,16 +173,16 @@ fn main() {
             // Start http server
             start_server();
             // Register Global Shortcut
-            match register_shortcut("all") {
-                Ok(()) => {}
-                Err(e) => app
+            if let Err(e) = register_shortcut("all") {
+                log::warn!("Failed to register global shortcut: {e}");
+                // 快捷键冲突且系统通知不可用时，仍可通过托盘进入设置。
+                let _ = app
                     .notification()
                     .builder()
                     .title("Failed to register global shortcut")
                     .body(&e)
                     .icon("pot")
-                    .show()
-                    .unwrap(),
+                    .show();
             }
             // 代理已经在上面按 follow_system / proxy_enable / 关闭 三态处理完。
             // 这里不能再根据 proxy_enable 单独设一次：只要历史配置里留着手动代理，
