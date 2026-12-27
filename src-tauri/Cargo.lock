@@ -4472,7 +4472,7 @@ dependencies = [
 
 [[package]]
 name = "pot"
-version = "3.3.2"
+version = "3.3.3"
 dependencies = [
  "arboard",
  "base64 0.22.1",
