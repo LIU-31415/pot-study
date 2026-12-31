@@ -6,7 +6,7 @@ import { LuLink, LuPencil, LuPlus, LuRefreshCw, LuTrash2, LuX } from 'react-icon
 
 import ModelPicker from './ModelPicker';
 import StudySelect from './StudySelect';
-import { useConfig, useToastStyle } from '../../../../hooks';
+import { useConfig, useToastStyle, saveConfig } from '../../../../hooks';
 import { store } from '../../../../utils/store';
 import { createServiceInstanceKey, INSTANCE_NAME_CONFIG_KEY } from '../../../../utils/service_instance';
 import { defaultRequestArguments } from '../../../../services/translate/openai/Config';
@@ -160,6 +160,8 @@ export default function Study() {
         if (active) {
             loadModels(active);
         } else {
+            modelReqRef.current++;
+            setModelLoading(false);
             setModels([]);
             setHiddenModels(0);
             setModelError('');
@@ -369,7 +371,7 @@ export default function Study() {
             promptList: DEFAULT_TRANSLATE_PROMPT,
             requestArguments: defaultRequestArguments,
         });
-        await store.save();
+        if (!(await saveConfig())) return;
 
         // 列表为空时它就是唯一可用的服务；否则追加到末尾，不改变列表顺序。
         // 注意：翻译窗口会渲染列表里所有启用的服务，不是只跑第一项。

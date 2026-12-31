@@ -258,7 +258,7 @@ export default function TargetArea(props) {
         }
     };
 
-    const [boundRef, bounds] = useMeasure({ scroll: true });
+    const [boundRef, bounds] = useMeasure();
     const springs = useSpring({
         from: { height: 0 },
         to: { height: hide ? 0 : bounds.height },

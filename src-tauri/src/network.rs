@@ -91,6 +91,11 @@ fn model_client(url: &Url) -> Result<Client, String> {
 
 async fn stream(window: &Window, id: &str, request: ModelRequest) -> Result<(), String> {
     let url = validate(&request)?;
+    // 仅合并按行解码的 OpenAI SSE。其他服务的解析器可能依赖网络块边界。
+    let batch = url
+        .path()
+        .trim_end_matches('/')
+        .ends_with("/chat/completions");
     let client = model_client(&url)?;
     let mut builder = match request.body {
         Some(body) => client.post(url).body(body),
@@ -110,23 +115,56 @@ async fn stream(window: &Window, id: &str, request: ModelRequest) -> Result<(), 
             (id, serde_json::json!({"status":response.status().as_u16()})),
         )
         .map_err(|_| "Window closed")?;
-    let mut size = 0;
-    while let Some(bytes) = response
-        .chunk()
-        .await
-        .map_err(|e| e.without_url().to_string())?
-    {
-        size += bytes.len();
-        if size > 32 * 1024 * 1024 {
-            return Err("Model response too large".into());
-        }
+    let send = |bytes: &[u8]| {
         window
             .emit_to(
                 window.label(),
                 "model-response",
                 (id, STANDARD.encode(bytes)),
             )
-            .map_err(|_| "Window closed")?;
+            .map_err(|_| "Window closed".to_owned())
+    };
+    let mut size = 0;
+    let mut pending = Vec::new();
+    let mut deadline = tokio::time::Instant::now();
+    loop {
+        let read = response.chunk();
+        tokio::pin!(read);
+        // 首块直达。后续小块最多等一帧，定时发送时继续使用同一次网络读取。
+        let result = if pending.is_empty() {
+            read.await
+        } else {
+            match tokio::time::timeout_at(deadline, &mut read).await {
+                Ok(result) => result,
+                Err(_) => {
+                    send(&pending)?;
+                    pending.clear();
+                    read.await
+                }
+            }
+        };
+        let Some(bytes) = result.map_err(|e| e.without_url().to_string())? else {
+            if !pending.is_empty() {
+                send(&pending)?;
+            }
+            break;
+        };
+        size += bytes.len();
+        if size > 32 * 1024 * 1024 {
+            return Err("Model response too large".into());
+        }
+        if !batch || size == bytes.len() {
+            send(&bytes)?;
+            continue;
+        }
+        if pending.is_empty() {
+            deadline = tokio::time::Instant::now() + Duration::from_millis(16);
+        }
+        pending.extend_from_slice(&bytes);
+        if pending.len() >= 4096 || tokio::time::Instant::now() >= deadline {
+            send(&pending)?;
+            pending.clear();
+        }
     }
     window
         .emit_to(window.label(), "model-response", (id, ()))

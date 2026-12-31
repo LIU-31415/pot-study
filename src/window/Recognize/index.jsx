@@ -11,7 +11,7 @@ import { selectedRecognizer } from '../../features/recognize';
 import WindowControl from '../../components/WindowControl';
 import { store } from '../../utils/store';
 import { osType } from '../../utils/env';
-import { useConfig } from '../../hooks';
+import { useConfig, flushAllConfigs } from '../../hooks';
 import ControlArea from './ControlArea';
 import ImageArea from './ImageArea';
 import TextArea from './TextArea';
@@ -26,9 +26,12 @@ const listenBlur = () => {
             }
             // 50ms后关闭窗口，因为在 windows 下拖动窗口时会先切换成 blur 再立即切换成 focus
             // 如果直接关闭将导致窗口无法拖动
-            blurTimeout = setTimeout(async () => {
-                await appWindow.close();
+            const timeout = setTimeout(async () => {
+                if ((await flushAllConfigs()) && blurTimeout === timeout) {
+                    await appWindow.close();
+                }
             }, 50);
+            blurTimeout = timeout;
         }
     });
 };
@@ -36,6 +39,8 @@ const listenBlur = () => {
 let unlisten = listenBlur();
 // 取消 blur 监听
 const unlistenBlur = () => {
+    clearTimeout(blurTimeout);
+    blurTimeout = null;
     unlisten.then((f) => {
         f();
     });
@@ -45,6 +50,7 @@ const unlistenBlur = () => {
 void listen('tauri://focus', () => {
     if (blurTimeout) {
         clearTimeout(blurTimeout);
+        blurTimeout = null;
     }
 });
 

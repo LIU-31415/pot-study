@@ -1,7 +1,7 @@
 import { startupStep } from '../../features/translate/diagnostics';
 import { loadPlugins } from '../../infrastructure/plugins';
 import { DragDropContext, Draggable, Droppable } from 'react-beautiful-dnd';
-import { appWindow } from '../../infrastructure/window';
+import { appWindow, styleNonce } from '../../infrastructure/window';
 import { currentMonitor, LogicalSize } from '@tauri-apps/api/window';
 import { Spacer, Button } from '@nextui-org/react';
 import React, { useState, useEffect, useRef } from 'react';
@@ -19,7 +19,7 @@ import * as builtinServices from '../../services/translate';
 import { getAvailableServiceKeys } from '../../utils/service_instance';
 import { reorderVisibleServices } from '../../features/translate/quick';
 import { osType } from '../../utils/env';
-import { useConfig } from '../../hooks';
+import { useConfig, flushAllConfigs, saveConfig } from '../../hooks';
 import { store } from '../../utils/store';
 
 startupStep('translateModule');
@@ -120,14 +120,20 @@ export default function Translate() {
     const cancelPendingClose = useRef(null);
     useEffect(() => {
         if (!closeOnBlur || pinned) return;
-        let timer, active = true;
-        const cancel = () => clearTimeout(timer);
+        let timer, active = true, epoch = 0;
+        const cancel = () => {
+            epoch++;
+            clearTimeout(timer);
+        };
         cancelPendingClose.current = cancel;
         const listeners = [
             appWindow.listen('tauri://blur', () => {
                 if (!active) return;
                 cancel();
-                timer = setTimeout(() => appWindow.close(), 100);
+                const id = epoch;
+                timer = setTimeout(async () => {
+                    if ((await flushAllConfigs()) && active && id === epoch) await appWindow.close();
+                }, 100);
             }),
             appWindow.listen('tauri://focus', cancel),
             appWindow.listen('tauri://move', cancel),
@@ -159,7 +165,7 @@ export default function Translate() {
                         const prefix = modeAtMeasure === 'study' ? 'study_window' : 'translate_window';
                         await store.set(`${prefix}_height`, parseInt(size.height));
                         await store.set(`${prefix}_width`, parseInt(size.width));
-                        await store.save();
+                        await saveConfig();
                     }
                 }, 100);
             });
@@ -260,15 +266,15 @@ export default function Translate() {
                     variant='flat'
                     disableAnimation
                     className={`my-auto ${osType === 'Darwin' && 'hidden'} bg-transparent rounded-full`}
-                    onPress={() => {
-                        void appWindow.close();
+                    onPress={async () => {
+                        if (await flushAllConfigs()) await appWindow.close();
                     }}
                 >
                     <LuX className='text-[16px] text-default-300 hover:text-default-500 transition-colors' />
                 </Button>
             </div>
             <div className={`${osType === 'Linux' ? 'h-[calc(100vh-30px)]' : 'h-[calc(100vh-28px)]'} px-[10px]`}>
-                <div className='h-full overflow-y-auto pr-[6px]'>
+                <div data-translation-scroll className='h-full overflow-y-auto pr-[6px]'>
                     <div>
                         {
                             <SourceArea
@@ -286,7 +292,7 @@ export default function Translate() {
                     {translateMode === 'study' ? (
                         <StudyArea />
                     ) : (
-                        <DragDropContext onDragEnd={onDragEnd}>
+                        <DragDropContext onDragEnd={onDragEnd} nonce={styleNonce}>
                             <Droppable
                                 droppableId='droppable'
                                 direction='vertical'

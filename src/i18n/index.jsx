@@ -1,62 +1,53 @@
 import { initReactI18next } from 'react-i18next';
 import i18n from 'i18next';
-import zh_CN from './locales/zh_CN.json';
-import zh_TW from './locales/zh_TW.json';
-import en_US from './locales/en_US.json';
-import ru_RU from './locales/ru_RU.json';
-import pt_BR from './locales/pt_BR.json';
-import de_DE from './locales/de_DE.json';
-import es_ES from './locales/es_ES.json';
-import fr_FR from './locales/fr_FR.json';
-import it_IT from './locales/it_IT.json';
-import ja_JP from './locales/ja_JP.json';
-import ko_KR from './locales/ko_KR.json';
-import pt_PT from './locales/pt_PT.json';
-import tr_TR from './locales/tr_TR.json';
-import nb_NO from './locales/nb_NO.json';
-import nn_NO from './locales/nn_NO.json';
-import fa_IR from './locales/fa_IR.json';
-import uk_UA from './locales/uk_UA.json';
-import ar_AE from './locales/ar_AE.json';
-import he_IL from './locales/he_IL.json';
+import en from './locales/en_US.json';
 
-// http://www.lingoes.net/zh/translator/langcode.htm
+// 入口常驻英语，其他语言及其原有地区回退由 i18next 按需加载和缓存。
+const locales = {
+    zh_cn: () => import('./locales/zh_CN.json'),
+    zh_tw: () => import('./locales/zh_TW.json'),
+    ja: () => import('./locales/ja_JP.json'),
+    ko: () => import('./locales/ko_KR.json'),
+    fr: () => import('./locales/fr_FR.json'),
+    es: () => import('./locales/es_ES.json'),
+    ru: () => import('./locales/ru_RU.json'),
+    de: () => import('./locales/de_DE.json'),
+    it: () => import('./locales/it_IT.json'),
+    tr: () => import('./locales/tr_TR.json'),
+    pt_pt: () => import('./locales/pt_PT.json'),
+    pt_br: () => import('./locales/pt_BR.json'),
+    nb_no: () => import('./locales/nb_NO.json'),
+    nn_no: () => import('./locales/nn_NO.json'),
+    fa: () => import('./locales/fa_IR.json'),
+    uk: () => import('./locales/uk_UA.json'),
+    ar: () => import('./locales/ar_AE.json'),
+    he: () => import('./locales/he_IL.json'),
+};
 
-i18n.use(initReactI18next).init({
-    fallbackLng: {
-        zh_tw: ['zh_cn'],
-        zh_cn: ['zh_tw'],
-        pt_pt: ['pt_br'],
-        pt_br: ['pt_pt'],
-        nb_no: ['nn_no'],
-        nn_no: ['nb_no'],
-        default: ['en'],
+i18n.use({
+    type: 'backend',
+    async read(language, namespace) {
+        if (!Object.hasOwn(locales, language)) return {};
+        const { default: resources } = await locales[language]();
+        return resources[namespace];
     },
-    debug: false,
-    interpolation: {
-        escapeValue: false,
-    },
-    resources: {
-        en: en_US,
-        zh_cn: zh_CN,
-        zh_tw: zh_TW,
-        ja: ja_JP,
-        ko: ko_KR,
-        fr: fr_FR,
-        es: es_ES,
-        ru: ru_RU,
-        de: de_DE,
-        it: it_IT,
-        tr: tr_TR,
-        pt_pt: pt_PT,
-        pt_br: pt_BR,
-        nb_no: nb_NO,
-        nn_no: nn_NO,
-        fa: fa_IR,
-        uk: uk_UA,
-        ar: ar_AE,
-        he: he_IL,
-    },
-});
+})
+    .use(initReactI18next)
+    .init({
+        lng: 'en',
+        partialBundledLanguages: true,
+        supportedLngs: ['en', ...Object.keys(locales)],
+        fallbackLng: {
+            zh_tw: ['zh_cn', 'en'],
+            zh_cn: ['zh_tw', 'en'],
+            pt_pt: ['pt_br', 'en'],
+            pt_br: ['pt_pt', 'en'],
+            nb_no: ['nn_no', 'en'],
+            nn_no: ['nb_no', 'en'],
+            default: ['en'],
+        },
+        interpolation: { escapeValue: false },
+        resources: { en },
+    });
 
 export default i18n;

@@ -10,13 +10,8 @@ import { invoke } from '@tauri-apps/api/core';
 
 export default function Screenshot() {
     const [imgurl, setImgurl] = useState('');
-    const [isMoved, setIsMoved] = useState(false);
-    const [isDown, setIsDown] = useState(false);
-    const [mouseDownX, setMouseDownX] = useState(0);
-    const [mouseDownY, setMouseDownY] = useState(0);
-    const [mouseMoveX, setMouseMoveX] = useState(0);
-    const [mouseMoveY, setMouseMoveY] = useState(0);
-
+    const origin = useRef(null);
+    const selection = useRef(null);
     const imgRef = useRef();
 
     useEffect(() => {
@@ -50,40 +45,41 @@ export default function Screenshot() {
                 }}
             />
             <div
-                className={`fixed bg-[#2080f020] border border-solid border-sky-500 ${!isMoved && 'hidden'}`}
-                style={{
-                    top: Math.min(mouseDownY, mouseMoveY),
-                    left: Math.min(mouseDownX, mouseMoveX),
-                    height: Math.abs(mouseDownY - mouseMoveY),
-                    width: Math.abs(mouseDownX - mouseMoveX),
-                }}
+                ref={selection}
+                hidden
+                className='fixed bg-[#2080f020] border border-solid border-sky-500'
             />
             <div
                 className='fixed top-0 left-0 bottom-0 right-0 cursor-crosshair select-none'
                 onMouseDown={(e) => {
                     if (e.buttons === 1) {
-                        setIsDown(true);
-                        setMouseDownX(e.clientX);
-                        setMouseDownY(e.clientY);
+                        origin.current = { x: e.clientX, y: e.clientY };
                     } else {
+                        origin.current = null;
                         void appWindow.close();
                     }
                 }}
                 onMouseMove={(e) => {
-                    if (isDown) {
-                        setIsMoved(true);
-                        setMouseMoveX(e.clientX);
-                        setMouseMoveY(e.clientY);
-                    }
+                    if (!origin.current) return;
+                    const { x, y } = origin.current;
+                    const box = selection.current;
+                    box.hidden = false;
+                    Object.assign(box.style, {
+                        left: Math.min(x, e.clientX) + 'px',
+                        top: Math.min(y, e.clientY) + 'px',
+                        width: Math.abs(x - e.clientX) + 'px',
+                        height: Math.abs(y - e.clientY) + 'px',
+                    });
                 }}
                 onMouseUp={async (e) => {
-                    if (!isDown || e.button !== 0) return;
+                    if (!origin.current || e.button !== 0) return;
+                    const { x, y } = origin.current;
+                    origin.current = null;
+                    selection.current.hidden = true;
                     const image = imgRef.current;
-                    const crop = cropBounds(mouseDownX, mouseDownY, e.clientX, e.clientY,
+                    const crop = cropBounds(x, y, e.clientX, e.clientY,
                         image.getBoundingClientRect(), image.naturalWidth, image.naturalHeight);
                     appWindow.hide();
-                    setIsDown(false);
-                    setIsMoved(false);
                     if (!crop) {
                         warn('Screenshot area is too small');
                         await appWindow.close();

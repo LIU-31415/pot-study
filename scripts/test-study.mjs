@@ -268,8 +268,8 @@ test('merge fragments, flush final and preserve stable rows', async () => {
         sentences: ['a', 'b'],
         publish: (r) => frames.push(r),
         request: async (_, send) => {
-            send('1. 一\n2. 二_');
-            send('1. 一\n2. 二三_');
+            send('1. 一\n2. 二');
+            send('1. 一\n2. 二三');
             send('1. 一\n2. 二三四');
         },
     });
@@ -289,7 +289,7 @@ test('numbered stream handles corrections and CRLF', () => {
         [...parse('1、甲\r\n2) 乙_')],
         [
             [0, '甲'],
-            [1, '乙'],
+            [1, '乙_'],
         ]
     );
     assert.deepEqual([...parse('1. 新\n3. ignore')], [[0, '新']]);
@@ -348,9 +348,23 @@ test('SSE [DONE] releases a still-open connection and ignores any trailing frame
     );
     const result = await readOpenAIStream(res, (value) => values.push(value));
     assert.equal(result, '中文');
-    assert.deepEqual(values, ['中文_', '中文']);
+    assert.deepEqual(values, ['中文', '中文']);
     assert.equal(cancelled, true);
     assert.equal(res.body.locked, false);
+});
+
+test('study preserves trailing underscores through streamed previews, final rows and export', async () => {
+    const text = '1. name_\n2. Fill in ___';
+    const data = 'data: ' + JSON.stringify({ choices: [{ delta: { content: text } }] }) + '\n\ndata: [DONE]\n';
+    const frames = [];
+    const result = await runBatches({
+        ...options,
+        sentences: ['a', 'b'],
+        request: (_, send) => readOpenAIStream(response(data), send),
+        publish: (rows) => frames.push(rows),
+    });
+    assert.equal(frames[1][1].dst, 'Fill in ___');
+    assert.equal(markdown(result, 'target'), 'name_\n\nFill in ___');
 });
 
 test('SSE [DONE] preserves length errors, final lines without newline and stream probes', async () => {

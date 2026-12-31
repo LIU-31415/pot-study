@@ -1,18 +1,8 @@
 import { claimTrace, traceCommit } from '../../../../features/translate/diagnostics';
-import {
-    Card,
-    CardBody,
-    CardHeader,
-    Button,
-    Tooltip,
-    Spinner,
-    Popover,
-    PopoverContent,
-    PopoverTrigger,
-} from '@nextui-org/react';
+import { Card, CardBody, CardHeader, Button, Tooltip, Spinner } from '@nextui-org/react';
 import { useAtomValue } from 'jotai';
 import React, { useEffect, useState, useRef } from 'react';
-import { LuRefreshCw, LuChevronDown, LuCopy, LuDownload, LuCheck, LuStar } from 'react-icons/lu';
+import { LuRefreshCw, LuCopy, LuDownload, LuCheck } from 'react-icons/lu';
 import { info } from '@tauri-apps/plugin-log';
 import { invoke } from '@tauri-apps/api/core';
 import { save } from '@tauri-apps/plugin-dialog';
@@ -24,7 +14,8 @@ import { useConfig } from '../../../../hooks';
 import { sourceTextAtom, detectLanguageAtom } from '../SourceArea';
 import { sourceLanguageAtom, targetLanguageAtom } from '../LanguageArea';
 import { splitSentences } from '../../../../utils/sentence';
-import { resolveActiveStudyService, fetchModelList, isLocalGatewayUrl } from '../../../../utils/study_service';
+import { StudyModelPicker } from './StudyModelPicker';
+import { resolveActiveStudyService, isLocalGatewayUrl } from '../../../../utils/study_service';
 import { defaultRequestArguments } from '../../../../services/translate/openai/Config';
 
 import {
@@ -100,17 +91,18 @@ function buildRequestArguments(url, effort) {
 }
 
 const SentenceGroup = React.memo(function SentenceGroup({ rows, start, selected, toggleSelect, appFontSize, isLoading }) {
-    // content-visibility 只省布局和绘制。用浏览器的同一可见性信号释放远处的 React 行，
-    // 保留分组容器和浏览器记住的高度。前两组直接显示，旧版 WebView 仍渲染全部。
+    // IntersectionObserver 挂载时也会给出初始可见性，长文在原滚动位置重建时不依赖状态切换。
     const group = useRef(null);
-    const defer = start >= 40 && 'oncontentvisibilityautostatechange' in document.documentElement;
+    const defer = start >= 40 && typeof IntersectionObserver !== 'undefined';
     const [skipped, setSkipped] = useState(defer);
     React.useLayoutEffect(() => {
         if (!defer) return;
-        const el = group.current;
-        const update = (event) => setSkipped(event.skipped);
-        el.addEventListener('contentvisibilityautostatechange', update);
-        return () => el.removeEventListener('contentvisibilityautostatechange', update);
+        const observer = new IntersectionObserver(
+            (entries) => setSkipped(!entries.at(-1).isIntersecting),
+            { root: group.current.closest('[data-translation-scroll]'), rootMargin: '1000px 0px' }
+        );
+        observer.observe(group.current);
+        return () => observer.disconnect();
     }, [defer]);
 
     const estimate = rows.length * 80;
@@ -147,8 +139,6 @@ export default function StudyArea() {
     const [secondLanguage] = useConfig('translate_second_language', 'en');
     const [studyServices, setStudyServices] = useConfig('study_services', []);
     const [studyServiceId, setStudyServiceId] = useConfig('study_service_id', '');
-    // 常用预设：和设置页共用同一份 { sid, model }，两边看到的常用模型一致
-    const [pinnedModels, setPinnedModels] = useConfig('study_pinned_models', []);
     // 复制/导出的内容形态：both = 原文+译文，target = 仅译文
     const [copyMode, setCopyMode] = useConfig('study_copy_mode', 'both');
     // 同 selected/pairs：onPress 可能拿到旧闭包，导出前从 ref 读当前值
@@ -204,11 +194,6 @@ export default function StudyArea() {
         () => (baseActive ? { ...baseActive, model: activeModel } : null),
         [baseActive, activeModel]
     );
-    // 各服务的模型列表（异步拉，失败就只用默认模型）
-    const [serviceModels, setServiceModels] = useState({});
-    // 服务集合的指纹：增删服务时用它当依赖，数组引用每次 render 都变
-    const serviceKey = studyList.map((s) => `${s.id}|${s.url ?? ''}`).join(',');
-
     const [pairs, setPairs] = useState([]);
     const [isLoading, setIsLoading] = useState(false);
     const [error, setError] = useState('');
@@ -241,46 +226,6 @@ export default function StudyArea() {
             abortRef.current?.abort();
         };
     }, []);
-
-    // 拉模型列表：窗口打开只拉当前服务（够判断要不要显示下拉），
-    // 展开下拉时再补拉其余服务。服务多的时候避免窗口一开就并发好几个请求，
-    // 其中不可达的还要一直等到超时。
-    const [menuOpen, setMenuOpen] = useState(false);
-    const fetchedRef = useRef(new Set());
-    const loadModelsFor = async (services) => {
-        const todo = services.filter((s) => {
-            const k = `${s.id}|${s.url ?? ''}`;
-            return s.url && !fetchedRef.current.has(k);
-        });
-        if (!todo.length) return;
-        // 先打标记：同一服务不重复发请求
-        todo.forEach((s) => fetchedRef.current.add(`${s.id}|${s.url ?? ''}`));
-        const entries = await Promise.all(
-            todo.map(async (s) => {
-                try {
-                    const { models } = await fetchModelList(s.url, s.apiKey);
-                    return [s.id, models];
-                } catch {
-                    // 失败的取消标记，下次还有机会重试
-                    fetchedRef.current.delete(`${s.id}|${s.url ?? ''}`);
-                    return [s.id, []];
-                }
-            })
-        );
-        setServiceModels((prev) => ({ ...prev, ...Object.fromEntries(entries) }));
-    };
-
-    // 当前服务先拉：只有一个服务时也要靠它判断有没有多个模型可选
-    useEffect(() => {
-        if (active?.url) loadModelsFor([active]);
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [active?.id, active?.url]);
-
-    // 展开下拉时补拉其余服务
-    useEffect(() => {
-        if (menuOpen) loadModelsFor(studyList);
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [menuOpen]);
 
     // 检测结果与目标语言相同时改用第二语言，缓存也按实际目标区分。
     const effectiveTarget =
@@ -425,26 +370,6 @@ export default function StudyArea() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [active?.id, active?.url, active?.model, active?.reasoningEffort]);
 
-    // 删掉服务后把它的模型列表和已拉标记一起清掉，
-    // 否则反复增删会在内存里留下一堆没人用的数组
-    useEffect(() => {
-        const ids = new Set(studyList.map((s) => s.id));
-        const keys = new Set(studyList.map((s) => `${s.id}|${s.url ?? ''}`));
-        setServiceModels((prev) => {
-            const next = {};
-            let changed = false;
-            for (const [k, v] of Object.entries(prev)) {
-                if (ids.has(k)) next[k] = v;
-                else changed = true;
-            }
-            return changed ? next : prev;
-        });
-        for (const k of Array.from(fetchedRef.current)) {
-            if (!keys.has(k)) fetchedRef.current.delete(k);
-        }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [serviceKey]);
-
     useEffect(() => {
         setSelected(new Set());
         if (!ready) {
@@ -464,35 +389,7 @@ export default function StudyArea() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [sourceText, sourceLanguage, effectiveTarget, ready]);
 
-    const serviceLabel = active?.name || '-';
     const modelLabel = active?.model || '';
-
-    // 选中某个服务下的模型：服务和模型各只有一份配置，设置页会同步看到
-    const pickModelOf = (sid, m) => {
-        if (sid !== name) setStudyServiceId(sid);
-        setStudyServices(studyList.map((s) => (s.id === sid ? { ...s, model: m } : s)));
-        setMenuOpen(false);
-    };
-
-    // 星标：收藏的模型排到所在服务的组内前面
-    const toggleStar = (sid, m) => {
-        const list = pinnedModels ?? [];
-        const exists = list.some((p) => p.sid === sid && p.model === m);
-        setPinnedModels(exists ? list.filter((p) => !(p.sid === sid && p.model === m)) : [...list, { sid, model: m }]);
-    };
-    const isPinned = (sid, m) => (pinnedModels ?? []).some((p) => p.sid === sid && p.model === m);
-
-    // 常用区：跨服务置顶，顺序就是收藏先后；服务已删的项直接跳过
-    const pinnedList = (pinnedModels ?? []).filter((p) => studyList.some((s) => s.id === p.sid));
-    // 服务分组里不再重复列已进常用的模型，全被收藏了就整组不显示
-    const modelGroups = studyList
-        .map((s) => {
-            const full = serviceModels[s.id]?.length ? serviceModels[s.id] : [s.model].filter(Boolean);
-            return { service: s, list: full.filter((m) => !isPinned(s.id, m)) };
-        })
-        .filter((g) => g.list.length > 0);
-    // 有得选才做下拉：多个服务，或者某个服务下不止一个模型
-    const hasChoice = studyList.length > 1 || studyList.some((s) => (serviceModels[s.id]?.length ?? 0) > 1);
     const refreshLabel = selected.size
         ? t('translate.study_refresh_selected', { count: selected.size })
         : t('translate.study_refresh_all');
@@ -559,133 +456,12 @@ export default function StudyArea() {
             >
                 <CardHeader className='sticky top-0 z-10 flex flex-wrap justify-between gap-y-1 pl-0 pr-2 pt-2.5 pb-1 bg-content1 rounded-t-[14px]'>
                     <div className='flex items-center gap-2 pl-2 text-[13px] text-default-500 min-w-0 max-w-full'>
-                        {hasChoice ? (
-                            <Popover
-                                isOpen={menuOpen}
-                                onOpenChange={setMenuOpen}
-                                placement='bottom-start'
-                                offset={4}
-                            >
-                                <PopoverTrigger>
-                                    <Button
-                                        size='sm'
-                                        variant='light'
-                                        className='h-[24px] min-w-0 px-1 text-[13px] text-default-500 rounded-full'
-                                        endContent={<LuChevronDown className='text-[13px]' />}
-                                    >
-                                        {shortModel(modelLabel) || serviceLabel}
-                                    </Button>
-                                </PopoverTrigger>
-                                {/* style 落在 PopoverContent 里面这层：
-                                    外层是定位壳，maxHeight 写在那里约束不到内容 */}
-                                <PopoverContent className='p-0'>
-                                    <div
-                                        className='flex flex-col overflow-hidden rounded-large'
-                                        style={{
-                                            width: 260,
-                                            maxWidth: 'calc(100vw - 24px)',
-                                            maxHeight: 'min(320px, 60vh)',
-                                        }}
-                                    >
-                                        <div className='min-h-0 flex-1 overflow-y-auto py-1'>
-                                            {pinnedList.length > 0 && (
-                                                <div>
-                                                    <p className='px-2 pb-0.5 pt-1 text-tiny text-default-400'>
-                                                        {t('config.study.pinned_title')}
-                                                    </p>
-                                                    {pinnedList.map((pin) => {
-                                                        const svc = studyList.find((s) => s.id === pin.sid);
-                                                        const selected = pin.sid === name && pin.model === modelLabel;
-                                                        return (
-                                                            <div
-                                                                key={`pin::${pin.sid}::${pin.model}`}
-                                                                className={`flex items-center gap-1 rounded-small pr-1 ${
-                                                                    selected ? 'bg-primary/10' : 'hover:bg-default-100'
-                                                                }`}
-                                                            >
-                                                                <button
-                                                                    type='button'
-                                                                    onClick={() => pickModelOf(pin.sid, pin.model)}
-                                                                    className='flex min-w-0 flex-1 items-center gap-1.5 px-2 py-1.5 text-left text-[13px]'
-                                                                >
-                                                                    <span className='flex w-3.5 shrink-0 items-center justify-center'>
-                                                                        {selected && (
-                                                                            <LuCheck className='text-[12px] text-primary' />
-                                                                        )}
-                                                                    </span>
-                                                                    <span className='min-w-0 flex-1 truncate'>
-                                                                        {shortModel(pin.model)}
-                                                                    </span>
-                                                                    {svc?.name && (
-                                                                        <span className='max-w-[84px] shrink-0 truncate text-tiny text-default-400'>
-                                                                            {svc.name}
-                                                                        </span>
-                                                                    )}
-                                                                </button>
-                                                                <button
-                                                                    type='button'
-                                                                    title={t('config.study.star_toggle')}
-                                                                    onClick={() => toggleStar(pin.sid, pin.model)}
-                                                                    className='shrink-0 rounded-small p-1 text-[12px] text-warning transition-colors'
-                                                                >
-                                                                    <LuStar fill='currentColor' />
-                                                                </button>
-                                                            </div>
-                                                        );
-                                                    })}
-                                                </div>
-                                            )}
-                                            {modelGroups.map((g, gi) => (
-                                                <div key={g.service.id}>
-                                                    {(pinnedList.length > 0 || gi > 0) && (
-                                                        <div className='my-1 h-px bg-default-100' />
-                                                    )}
-                                                    <p className='px-2 pb-0.5 pt-1 text-tiny text-default-400'>
-                                                        {g.service.name || g.service.id}
-                                                    </p>
-                                                    {g.list.map((m) => {
-                                                        const selected = g.service.id === name && m === modelLabel;
-                                                        return (
-                                                            <div
-                                                                key={`${g.service.id}::${m}`}
-                                                                className={`flex items-center gap-1 rounded-small pr-1 ${
-                                                                    selected ? 'bg-primary/10' : 'hover:bg-default-100'
-                                                                }`}
-                                                            >
-                                                                <button
-                                                                    type='button'
-                                                                    onClick={() => pickModelOf(g.service.id, m)}
-                                                                    className='flex min-w-0 flex-1 items-center gap-1.5 px-2 py-1.5 text-left text-[13px]'
-                                                                >
-                                                                    <span className='flex w-3.5 shrink-0 items-center justify-center'>
-                                                                        {selected && (
-                                                                            <LuCheck className='text-[12px] text-primary' />
-                                                                        )}
-                                                                    </span>
-                                                                    <span className='min-w-0 flex-1 truncate'>
-                                                                        {shortModel(m)}
-                                                                    </span>
-                                                                </button>
-                                                                <button
-                                                                    type='button'
-                                                                    title={t('config.study.star_toggle')}
-                                                                    onClick={() => toggleStar(g.service.id, m)}
-                                                                    className='shrink-0 rounded-small p-1 text-[12px] text-default-300 transition-colors hover:text-default-500'
-                                                                >
-                                                                    <LuStar fill='none' />
-                                                                </button>
-                                                            </div>
-                                                        );
-                                                    })}
-                                                </div>
-                                            ))}
-                                        </div>
-                                    </div>
-                                </PopoverContent>
-                            </Popover>
-                        ) : (
-                            <span className='truncate'>{shortModel(modelLabel) || serviceLabel}</span>
-                        )}
+                        <StudyModelPicker
+                            studyList={studyList}
+                            active={active}
+                            setStudyServiceId={setStudyServiceId}
+                            setStudyServices={setStudyServices}
+                        />
                         <span className='text-default-300'>·</span>
                         <span>{t('translate.study_sentences', { n: pairs.length })}</span>
                         {batchInfo && (

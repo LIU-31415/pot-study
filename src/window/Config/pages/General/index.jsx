@@ -9,7 +9,6 @@ import { Dropdown } from '@nextui-org/react';
 import { info } from '@tauri-apps/plugin-log';
 import { Button } from '@nextui-org/react';
 import { Switch } from '@nextui-org/react';
-import 'flag-icons/css/flag-icons.min.css';
 import { Input } from '@nextui-org/react';
 import { Card } from '@nextui-org/react';
 import { invoke } from '@tauri-apps/api/core';
@@ -81,7 +80,7 @@ export default function General() {
     }, []);
 
     const ready = [autoStart, prewarm, reuse, shortEnglish, appTheme, appLanguage, appFontSize, trayClickEvent]
-        .every((value) => value !== null);
+        .every((value) => value !== null) && (i18n.language === appLanguage || !i18n.options.supportedLngs.includes(appLanguage));
     useEffect(() => {
         if (!ready) return;
         // 隐藏的 WebView2 有时暂停绘制，不能只依赖动画帧唤起窗口。

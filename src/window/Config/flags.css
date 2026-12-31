@@ -1,0 +1,35 @@
+.fi {
+    display: inline-block;
+    width: 1.333333em;
+    height: 1em;
+    background: center / contain no-repeat;
+}
+
+/* LanguageFlag 使用的 4:3 旗帜，独立资源只在对应语言出现时加载。 */
+.fi-cn { background-image: url('flag-icons/flags/4x3/cn.svg?no-inline'); }
+.fi-gb { background-image: url('flag-icons/flags/4x3/gb.svg?no-inline'); }
+.fi-jp { background-image: url('flag-icons/flags/4x3/jp.svg?no-inline'); }
+.fi-kr { background-image: url('flag-icons/flags/4x3/kr.svg?no-inline'); }
+.fi-fr { background-image: url('flag-icons/flags/4x3/fr.svg?no-inline'); }
+.fi-es { background-image: url('flag-icons/flags/4x3/es.svg?no-inline'); }
+.fi-ru { background-image: url('flag-icons/flags/4x3/ru.svg?no-inline'); }
+.fi-de { background-image: url('flag-icons/flags/4x3/de.svg?no-inline'); }
+.fi-it { background-image: url('flag-icons/flags/4x3/it.svg?no-inline'); }
+.fi-tr { background-image: url('flag-icons/flags/4x3/tr.svg?no-inline'); }
+.fi-pt { background-image: url('flag-icons/flags/4x3/pt.svg?no-inline'); }
+.fi-br { background-image: url('flag-icons/flags/4x3/br.svg?no-inline'); }
+.fi-vn { background-image: url('flag-icons/flags/4x3/vn.svg?no-inline'); }
+.fi-id { background-image: url('flag-icons/flags/4x3/id.svg?no-inline'); }
+.fi-th { background-image: url('flag-icons/flags/4x3/th.svg?no-inline'); }
+.fi-ms { background-image: url('flag-icons/flags/4x3/ms.svg?no-inline'); }
+.fi-ae { background-image: url('flag-icons/flags/4x3/ae.svg?no-inline'); }
+.fi-in { background-image: url('flag-icons/flags/4x3/in.svg?no-inline'); }
+.fi-kh { background-image: url('flag-icons/flags/4x3/kh.svg?no-inline'); }
+.fi-mn { background-image: url('flag-icons/flags/4x3/mn.svg?no-inline'); }
+.fi-no { background-image: url('flag-icons/flags/4x3/no.svg?no-inline'); }
+.fi-ir { background-image: url('flag-icons/flags/4x3/ir.svg?no-inline'); }
+.fi-se { background-image: url('flag-icons/flags/4x3/se.svg?no-inline'); }
+.fi-pl { background-image: url('flag-icons/flags/4x3/pl.svg?no-inline'); }
+.fi-nl { background-image: url('flag-icons/flags/4x3/nl.svg?no-inline'); }
+.fi-ua { background-image: url('flag-icons/flags/4x3/ua.svg?no-inline'); }
+.fi-il { background-image: url('flag-icons/flags/4x3/il.svg?no-inline'); }

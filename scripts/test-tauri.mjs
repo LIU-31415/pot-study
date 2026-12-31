@@ -4,6 +4,63 @@ import { readFileSync } from 'node:fs';
 import { createSourceQueue } from '../src/features/translate/source.js';
 import detect from '../src/utils/lang_detect.js';
 import { Body, fetch } from '../src/infrastructure/http.js';
+import { store } from '../src/utils/store.js';
+
+test('failed settings writes keep values, defaults and deletions until a successful retry', async (t) => {
+    const writes = [];
+    t.after(() => { delete globalThis.window; });
+    globalThis.window = { __TAURI_INTERNALS__: {
+        async invoke(command, args) {
+            assert.equal(command, 'write_settings');
+            writes.push(structuredClone(args));
+            if (writes.length === 1) throw Error('disk full');
+        },
+    } };
+    store.default('font', 16);
+    store.set('lang', 'fr');
+    store.delete('old');
+    await assert.rejects(store.save(), /disk full/);
+    assert.equal(await store.get('lang'), 'fr');
+    assert.equal(await store.get('old'), null);
+    await store.save();
+    await store.save();
+    assert.equal(writes.length, 2);
+    assert.deepEqual(writes[1], { values: { lang: 'fr' }, defaults: { font: 16 }, remove: ['old'] });
+});
+
+test('a pending save cannot clear or resurrect later edits', async (t) => {
+    const writes = [];
+    const first = Promise.withResolvers();
+    t.after(() => { delete globalThis.window; });
+    globalThis.window = { __TAURI_INTERNALS__: {
+        async invoke(command, args) {
+            assert.equal(command, 'write_settings');
+            writes.push(structuredClone(args));
+            if (writes.length === 1) await first.promise;
+        },
+    } };
+    store.set('lang', 'en');
+    store.set('obsolete', true);
+    const original = store.save();
+    assert.equal(store.save(), original);
+    await Promise.resolve();
+    store.set('lang', 'ja');
+    store.delete('obsolete');
+    const second = store.save();
+    first.resolve();
+    await Promise.all([original, second]);
+    assert.deepEqual(writes[0].values, { lang: 'en', obsolete: true });
+    assert.deepEqual(writes[1], { values: { lang: 'ja' }, defaults: {}, remove: ['obsolete'] });
+});
+
+test('missing OS injection cannot block rendering or cause a version IPC on startup', async (t) => {
+    let calls = 0;
+    globalThis.window = { __TAURI_INTERNALS__: { invoke() { calls++; throw Error('unavailable'); } } };
+    t.after(() => { delete globalThis.window; });
+    const env = await import('../src/utils/env.js');
+    assert.ok(env.osType);
+    assert.equal(calls, 0);
+});
 
 const address = 'http://127.0.0.1:12345/translate';
 const caps = JSON.parse(readFileSync(new URL('../src-tauri/capabilities/windows.json', import.meta.url)));

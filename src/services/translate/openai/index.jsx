@@ -3,6 +3,7 @@ import { modelFetch } from '../../../infrastructure/modelFetch';
 import { fetch, Body } from '../../../infrastructure/http';
 import { Language } from './info';
 import { defaultRequestArguments } from './Config';
+import i18n from 'i18next';
 
 export async function translate(text, from, to, options) {
     const { config, setResult, detect, signal } = options;
@@ -54,8 +55,17 @@ export async function translate(text, from, to, options) {
                   'Content-Type': 'application/json',
                   'api-key': apiKey,
               };
+    let args;
+    try {
+        args = JSON.parse(requestArguments ?? defaultRequestArguments);
+    } catch {
+        // 错误只指向配置项，不把原始请求参数带到卡片或日志里。
+    }
+    if (!args || typeof args !== 'object' || Array.isArray(args)) {
+        throw new Error(i18n.t('common.invalid_request_arguments'));
+    }
     const body = {
-        ...JSON.parse(requestArguments ?? defaultRequestArguments),
+        ...args,
         stream: stream,
         messages: promptList,
     };

@@ -9,6 +9,7 @@ import { osType } from '../../utils/env';
 import { useConfig } from '../../hooks';
 import routes from './routes';
 import './style.css';
+import './flags.css';
 
 export default function Config() {
     const [transparent] = useConfig('transparent', true);
@@ -66,7 +67,7 @@ export default function Config() {
                         osType === 'Linux' ? 'h-[calc(100vh-38px)]' : 'h-[calc(100vh-36px)]'
                     }`}
                 >
-                    {page}
+                    <React.Suspense fallback={null}>{page}</React.Suspense>
                 </div>
             </div>
         </>

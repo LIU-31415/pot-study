@@ -5,7 +5,6 @@ import toast from 'react-hot-toast';
 import { useTranslation } from 'react-i18next';
 import { openUrl as open } from '@tauri-apps/plugin-opener';
 import React, { useEffect, useState } from 'react';
-import { Ollama } from 'ollama/browser';
 
 import { useConfig } from '../../../hooks/useConfig';
 import { useToastStyle } from '../../../hooks';
@@ -43,6 +42,7 @@ export function Config(props) {
 
     async function getModles() {
         try {
+            const { Ollama } = await import('ollama/browser');
             const ollama = new Ollama({ host: serviceConfig.requestPath });
             const list = await ollama.list();
             setInstalledModels(list);
@@ -52,6 +52,7 @@ export function Config(props) {
     }
 
     async function pullModel() {
+        const { Ollama } = await import('ollama/browser');
         setIsPulling(true);
         const ollama = new Ollama({ host: serviceConfig.requestPath });
         const stream = await ollama.pull({ model: serviceConfig.model, stream: true });

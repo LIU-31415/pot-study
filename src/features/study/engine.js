@@ -37,8 +37,7 @@ export function numberedStream(size) {
         const match = line.trimEnd().match(/^\s*(\d+)\s*[.、)]\s*(.+)$/);
         if (match && +match[1] > 0 && +match[1] <= size) out.set(+match[1] - 1, match[2].trim());
     }
-    return (raw) => {
-        const text = raw.replace(/_+$/, '');
+    return (text) => {
         if (!text.startsWith(previous)) {
             offset = 0;
             values.clear();

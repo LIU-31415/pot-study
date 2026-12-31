@@ -240,9 +240,13 @@ fn main() {
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
                 if code.is_none() {
                     api.prevent_exit();
-                } else if let Some(view) = app.get_webview_window("translate") {
+                } else {
                     // 托盘退出和重启可能早于拖动结束后的延迟保存。
-                    window::save_position(&view.as_ref().window());
+                    if let Some(view) = app.get_webview_window("translate") {
+                        window::save_position(&view.as_ref().window());
+                    }
+                    config::flush_position();
+                    let _ = history::with_closed_db(|| Ok(()));
                 }
             }
         });

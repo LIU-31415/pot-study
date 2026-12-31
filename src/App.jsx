@@ -36,18 +36,20 @@ export default function App() {
                 const editor = e.target.matches?.('input, textarea') || e.target.isContentEditable;
                 if (!editor || !editKeys.includes(e.key)) e.preventDefault();
             }
-            if (devMode !== null && devMode) {
-                if (e.key === 'F12') {
-                    await invoke('open_devtools');
-                }
-            }
-            if (e.key.startsWith('F') && e.key.length > 1) {
+            // 禁止刷新当前 WebView 丢失草稿，F12 只由开发者模式接管。
+            if (e.key === 'F5' || e.key === 'F12') {
                 e.preventDefault();
+                if (devMode && e.key === 'F12' && !e.repeat) await invoke('open_devtools');
             }
             if (e.key === 'Escape' && !e.repeat) {
-                // 先把合并窗口里没落盘的配置写完，再关窗口
-                await flushAllConfigs();
-                await appWindow.close();
+                if (appWindow.label === 'config' &&
+                    (e.target.matches?.('textarea, input:not([type=checkbox]):not([type=radio]):not([type=button])') ||
+                        e.target.isContentEditable)) {
+                    e.preventDefault();
+                    e.target.blur();
+                    return;
+                }
+                if (await flushAllConfigs()) await appWindow.close();
             }
         };
         document.addEventListener('keydown', handler);

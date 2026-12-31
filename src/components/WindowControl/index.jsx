@@ -51,8 +51,7 @@ export default function WindowControl() {
                 className={`w-[35px] h-[35px] rounded-none close-button ${osType === 'Linux' && 'rounded-tr-[10px]'}`}
                 onPress={async () => {
                     // 先冲掉没落盘的配置，再关窗口
-                    await flushAllConfigs();
-                    appWindow.close();
+                    if (await flushAllConfigs()) await appWindow.close();
                 }}
             >
                 <VscChromeClose className='text-[16px]' />

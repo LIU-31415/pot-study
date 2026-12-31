@@ -333,7 +333,7 @@ sudo pacman -S pot-translation
 
 </div>
 
-Windows 版默认监听 `127.0.0.1:60828`，可在常规设置中修改端口。启用接口令牌后，请在每次请求中添加 `Authorization: Bearer <令牌>`。未设置令牌时，仅接受不带 `Origin` 和 `Sec-Fetch-Site` 的本机请求。单次翻译的正文上限为 1 MiB。
+Windows 版默认监听 `127.0.0.1:60828`，可在常规设置中修改端口。启用接口令牌后，请在每次请求中添加 `Authorization: Bearer <令牌>`。未设置令牌时，仅接受不带 `Origin` 和 `Sec-Fetch-Site` 的本机请求，此时本机其他程序也可直接调用接口。单次翻译的正文上限为 1 MiB。
 
 ## API 文档:
 

@@ -8,10 +8,14 @@ import { BsGithub } from 'react-icons/bs';
 import { invoke } from '@tauri-apps/api/core';
 import React from 'react';
 
-import { appVersion } from '../../../../utils/env';
+import { getVersion } from '@tauri-apps/api/app';
 
 export default function About() {
     const { t } = useTranslation();
+    const [appVersion, setAppVersion] = React.useState('—');
+    React.useEffect(() => {
+        getVersion().then(setAppVersion).catch(() => {});
+    }, []);
 
     return (
         <div className='h-full w-full py-[80px] px-[100px]'>

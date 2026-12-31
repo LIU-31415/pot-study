@@ -39,7 +39,7 @@ export async function readOpenAIStream(res, setResult) {
         if (!delta) return;
         target += delta;
         if (!setResult) return 'probe';
-        setResult(target + '_');
+        setResult(target);
     };
     try {
         // 行缓冲：一个事件可能被拆到两个网络块，最后一段不完整的留到下一块再拼

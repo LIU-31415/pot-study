@@ -3,8 +3,17 @@ use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Mutex};
 use tauri::{Manager, Window};
 
-// 每次操作结束后释放数据库文件，避免恢复时 Windows 拒绝替换已打开的文件。
-pub static ACCESS: Mutex<()> = Mutex::new(());
+// 每个应用进程只对应一个配置目录。恢复时先在同一把锁内关库，再替换文件。
+static ACCESS: Mutex<Option<Connection>> = Mutex::new(None);
+
+pub fn with_closed_db<T>(replace: impl FnOnce() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut slot = ACCESS
+        .lock()
+        .map_err(|_| std::io::Error::other("History unavailable"))?;
+    drop(slot.take());
+    replace()
+}
+
 const PAGE: i64 = 20;
 const CREATE: &str = "CREATE TABLE IF NOT EXISTS history(
     id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, source TEXT NOT NULL,
@@ -41,19 +50,31 @@ fn access<T>(
     if window.label() != expected {
         return Err("Invalid history window".into());
     }
-    let _guard = ACCESS.lock().map_err(|_| "History unavailable")?;
     let path = window
         .app_handle()
         .path()
         .app_config_dir()
         .map_err(|_| "Missing config directory")?
         .join("history.db");
-    Connection::open(path)
-        .and_then(|db| {
-            db.execute_batch(CREATE)?;
-            operation(&db)
-        })
-        .map_err(|_| "History operation failed".to_owned())
+    let mut slot = ACCESS.lock().map_err(|_| "History unavailable")?;
+    use_connection(&mut slot, &path, operation).map_err(|_| "History operation failed".to_owned())
+}
+
+fn use_connection<T>(
+    slot: &mut Option<Connection>,
+    path: &Path,
+    operation: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    if slot.is_none() {
+        let db = Connection::open(path)?;
+        db.execute_batch(CREATE)?;
+        *slot = Some(db);
+    }
+    let result = operation(slot.as_ref().unwrap());
+    if result.is_err() {
+        *slot = None;
+    }
+    result
 }
 
 fn insert(db: &Connection, item: Entry) -> rusqlite::Result<()> {
@@ -155,6 +176,32 @@ pub fn validate(path: &Path) -> rusqlite::Result<()> {
         page(&db, 1)?;
     }
     Ok(())
+}
+
+#[test]
+fn history_reuses_connection_and_reopens_replaced_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    {
+        let mut slot = ACCESS.lock().unwrap();
+        use_connection(&mut slot, &path, |db| {
+            db.execute_batch("CREATE TEMP TABLE seen(x)")
+        })
+        .unwrap();
+        use_connection(&mut slot, &path, |db| {
+            db.execute_batch("INSERT INTO seen VALUES (1)")
+        })
+        .unwrap();
+    }
+    with_closed_db(|| std::fs::rename(&path, dir.path().join("old.db"))).unwrap();
+    let mut slot = ACCESS.lock().unwrap();
+    assert_eq!(
+        use_connection(&mut slot, &path, |db| page(db, 1))
+            .unwrap()
+            .total,
+        0
+    );
+    drop(slot.take());
 }
 
 #[test]

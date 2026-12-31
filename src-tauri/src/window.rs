@@ -316,7 +316,7 @@ fn remembers_position() -> bool {
     get_str("translate_window_position").as_deref() == Some("pre_state")
 }
 
-// WebView 重载会丢掉前端的延迟写入。只在窗口可见时取坐标，关闭前再同步一次。
+// 只在窗口可见时取坐标，关闭前再采样一次。后台负责写盘，进程退出前等待完成。
 pub fn save_position(window: &tauri::Window) {
     if !remembers_position()
         || !window.is_visible().unwrap_or(false)

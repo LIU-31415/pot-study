@@ -141,7 +141,7 @@ fn on_clipboard_monitor_click(app: &AppHandle) {
     set("clipboard_monitor", current);
     // 必须通知前端：已经打开的翻译窗口靠 useConfig 的事件同步，
     // 收不到就会继续用旧值，结果把译文又写回剪贴板、反过来再触发一次监听
-    let _ = app.emit("clipboard_monitor_changed", current);
+    let _ = app.emit("config-changed", ["clipboard_monitor"]);
     set_clipboard_monitor(app.clone(), current);
     // Update Tray Menu Status
     let _ = update_tray(app.clone(), String::new(), String::new());
@@ -149,7 +149,7 @@ fn on_clipboard_monitor_click(app: &AppHandle) {
 fn on_auto_copy_click(app: &AppHandle, mode: &str) {
     info!("Set copy mode to: {}", mode);
     set("translate_auto_copy", mode);
-    app.emit("translate_auto_copy_changed", mode).unwrap();
+    let _ = app.emit("config-changed", ["translate_auto_copy"]);
     let _ = update_tray(app.clone(), "".to_string(), mode.to_string());
 }
 fn on_ocr_recognize_click() {

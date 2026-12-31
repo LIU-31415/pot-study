@@ -1,7 +1,7 @@
 use crate::config::{get_i64, set};
 use crate::window::*;
 use log::warn;
-use std::{io::Read, thread};
+use std::{io::Read, net::TcpListener, sync::Arc, thread, time::Duration};
 const MAX_BODY: u64 = 1024 * 1024;
 
 fn allowed(request: &Request, token: &str, port: i64) -> bool {
@@ -27,6 +27,26 @@ use tiny_http::{Request, Response, Server};
 
 use crate::APP;
 
+// Windows 上连接会继承监听套接字的超时。限制一次读写的空闲时间，不限制整段传输时长。
+fn bind_server(port: i64, timeout: Duration) -> std::io::Result<TcpListener> {
+    let listener = TcpListener::bind(format!("127.0.0.1:{port}"))?;
+    let socket = socket2::SockRef::from(&listener);
+    socket.set_read_timeout(Some(timeout))?;
+    socket.set_write_timeout(Some(timeout))?;
+    Ok(listener)
+}
+
+#[cfg(windows)]
+#[test]
+fn accepted_connections_have_idle_timeouts() {
+    let timeout = Duration::from_millis(250);
+    let listener = bind_server(0, timeout).unwrap();
+    let _client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (stream, _) = listener.accept().unwrap();
+    assert_eq!(stream.read_timeout().unwrap(), Some(timeout));
+    assert_eq!(stream.write_timeout().unwrap(), Some(timeout));
+}
+
 pub fn start_server() {
     let port = match get_i64("server_port") {
         Some(v) => v,
@@ -36,7 +56,10 @@ pub fn start_server() {
         }
     };
     thread::spawn(move || {
-        let server = match Server::http(format!("127.0.0.1:{port}")) {
+        let result = bind_server(port, Duration::from_secs(10))
+            .map_err(Into::into)
+            .and_then(|listener| Server::from_listener(listener, None));
+        let server = match result {
             Ok(v) => v,
             Err(e) => {
                 let _ = APP
@@ -51,22 +74,30 @@ pub fn start_server() {
                 return;
             }
         };
-        for request in server.incoming_requests() {
-            let token = crate::config::get_str("server_token").unwrap_or_default();
-            if !allowed(&request, &token, port) {
-                let _ = request.respond(Response::empty(403));
-            } else if !matches!(
-                request.method(),
-                tiny_http::Method::Get | tiny_http::Method::Post
-            ) {
-                let _ = request.respond(Response::empty(405));
-            } else if request.body_length().unwrap_or_default() > MAX_BODY as usize {
-                let _ = request.respond(Response::empty(413));
-            } else {
-                http_handle(request);
-            }
-        }
+        // 读取大正文可能等待客户端。固定工作线程数，其他请求仍能唤起窗口。
+        let server = Arc::new(server);
+        let other = server.clone();
+        thread::spawn(move || serve(&other, port));
+        serve(&server, port);
     });
+}
+
+fn serve(server: &Server, port: i64) {
+    for request in server.incoming_requests() {
+        let token = crate::config::get_str("server_token").unwrap_or_default();
+        if !allowed(&request, &token, port) {
+            let _ = request.respond(Response::empty(403));
+        } else if !matches!(
+            request.method(),
+            tiny_http::Method::Get | tiny_http::Method::Post
+        ) {
+            let _ = request.respond(Response::empty(405));
+        } else if request.body_length().unwrap_or_default() > MAX_BODY as usize {
+            let _ = request.respond(Response::empty(413));
+        } else {
+            http_handle(request);
+        }
+    }
 }
 
 /// 把 url 拆成路径和查询串，再按路径分派。
@@ -157,8 +188,7 @@ fn handle_ocr_translate(request: Request, screenshot: bool) {
 }
 
 /// 请求体读不出来时回 400 并退出。
-/// 这个函数跑在 server 的单线程循环里，任何 panic 都会让整个本地服务停摆，
-/// 之后所有接口都不响应，直到重启应用。
+/// 客户端异常断开也要让工作线程继续接收后续请求。
 fn bad_request(request: Request, stage: &str, err: impl std::fmt::Debug) {
     warn!("request {} failed: {:?}", stage, err);
     let response = Response::from_string("bad request").with_status_code(400);

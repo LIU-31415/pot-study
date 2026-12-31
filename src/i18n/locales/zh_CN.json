@@ -4,6 +4,8 @@
             "ok": "确定",
             "cancel": "取消",
             "save": "保存",
+            "save_failed": "设置未保存。请检查磁盘空间和写入权限，再次关闭窗口时会重试。",
+            "invalid_request_arguments": "OpenAI 请求参数必须是有效的 JSON 对象，请检查服务设置。",
             "write_clipboard": "写入剪贴板",
             "plugin": "插件",
             "coming": "敬请期待…",

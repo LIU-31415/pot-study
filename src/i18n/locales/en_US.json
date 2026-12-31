@@ -4,6 +4,8 @@
             "ok": "OK",
             "cancel": "Cancel",
             "save": "Save",
+            "save_failed": "Settings could not be saved. Check disk space and permissions, then try closing again.",
+            "invalid_request_arguments": "OpenAI request arguments must be a valid JSON object. Check the service settings.",
             "write_clipboard": "Write to Clipboard",
             "plugin": "Plugin",
             "coming": "Coming soon…",

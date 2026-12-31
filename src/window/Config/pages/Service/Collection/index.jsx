@@ -1,3 +1,4 @@
+import { styleNonce } from '../../../../../infrastructure/window';
 import { DragDropContext, Draggable, Droppable } from 'react-beautiful-dnd';
 import { Card, Spacer, Button, useDisclosure } from '@nextui-org/react';
 import { useTranslation } from 'react-i18next';
@@ -57,7 +58,7 @@ export default function Collection(props) {
                     osType === 'Linux' ? 'h-[calc(100vh-140px)]' : 'h-[calc(100vh-120px)]'
                 } overflow-y-auto p-5 flex justify-between`}
             >
-                <DragDropContext onDragEnd={onDragEnd}>
+                <DragDropContext onDragEnd={onDragEnd} nonce={styleNonce}>
                     <Droppable
                         droppableId='droppable'
                         direction='vertical'

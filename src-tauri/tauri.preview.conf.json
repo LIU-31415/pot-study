@@ -1,7 +1,7 @@
 {
-    "productName": "Pot Study Preview 8",
-    "version": "3.3.0-dev.8",
-    "identifier": "com.lzc.pot-study.preview330d8",
+    "productName": "Pot Study Preview",
+    "version": "3.3.5-dev.1",
+    "identifier": "com.lzc.pot-study.preview335r1",
     "bundle": {
         "createUpdaterArtifacts": false
     }

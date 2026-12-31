@@ -1,21 +1,13 @@
-import { type, arch as archFn, version } from '@tauri-apps/plugin-os';
-import { getVersion } from '@tauri-apps/api/app';
+import { type } from '@tauri-apps/plugin-os';
 
-export let osType = '';
-export let arch = '';
-export let osVersion = '';
-export let appVersion = '';
-
-export async function initEnv() {
-    // 四个查询互不依赖，并行取：原来串行 await 等于把四次 IPC 排队
-    const [t, a, v, av] = await Promise.all([
-        type(),
-        archFn(),
-        version(),
-        getVersion(),
-    ]);
-    osType = { windows: 'Windows_NT', macos: 'Darwin', linux: 'Linux' }[t] ?? t;
-    arch = a;
-    osVersion = v;
-    appVersion = av;
+// Tauri 2 的平台信息由 WebView 同步注入。插件不可用时沿用构建目标。
+function platform() {
+    try {
+        return type();
+    } catch {
+        return import.meta.env?.TAURI_ENV_PLATFORM;
+    }
 }
+
+const system = platform() || 'windows';
+export const osType = { windows: 'Windows_NT', macos: 'Darwin', linux: 'Linux' }[system] ?? system;

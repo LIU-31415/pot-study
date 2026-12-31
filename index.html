@@ -15,7 +15,8 @@
             var Module;
         </script>
         <title>Pot</title>
-        <style>
+        <!-- react-hot-toast 的样式库会复用这个已有 Tauri nonce 的样式节点。 -->
+        <style id="_goober">
             /* 启动画面：纯 HTML/CSS，不依赖 JS。
                窗口 show 出来时前端还没渲染，没有这层就是白屏或透明。
                淡出由 main.jsx 在首帧后触发，15 秒兜底。 */

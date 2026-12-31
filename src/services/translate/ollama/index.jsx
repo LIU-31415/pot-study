@@ -1,6 +1,5 @@
 import { modelFetch } from '../../../infrastructure/modelFetch';
 import { Language } from './info';
-import { Ollama } from 'ollama/browser';
 
 export async function translate(text, from, to, options = {}) {
     const { config, setResult, detect } = options;
@@ -13,6 +12,7 @@ export async function translate(text, from, to, options = {}) {
     if (requestPath.endsWith('/')) {
         requestPath = requestPath.slice(0, -1);
     }
+    const { Ollama } = await import('ollama/browser');
     const ollama = new Ollama({ host: requestPath, fetch: modelFetch });
 
     promptList = promptList.map((item) => {
